@@ -111,6 +111,10 @@ REST_FRAMEWORK = {
         'rest_framework.renderers.JSONRenderer',
     ),
     'EXCEPTION_HANDLER': 'core.exceptions.exception_handler',
+    # лимит задач с публичного сайта с одного IP
+    'DEFAULT_THROTTLE_RATES': {'public_tasks': '20/hour'},
+    # на проде запросы идут через nginx: реальный IP клиента — последний в X-Forwarded-For
+    'NUM_PROXIES': 1,
 }
 
 SIMPLE_JWT = {

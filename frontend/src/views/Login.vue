@@ -3,6 +3,8 @@
     <div class="glow g1"></div>
     <div class="glow g2"></div>
 
+    <router-link to="/" class="btn ghost sm back-site"><Icon name="arrow-left" :size="16" /> На сайт</router-link>
+
     <div class="login-card animate-in">
       <button class="btn ghost sm theme-toggle" type="button" @click="toggleTheme" :title="theme === 'dark' ? 'Светлая тема' : 'Тёмная тема'">
         <Icon :name="theme === 'dark' ? 'sun' : 'moon'" :size="18" />
@@ -103,6 +105,7 @@ async function submit() {
   border: 1px solid var(--stroke-strong); border-radius: 24px; padding: 34px;
   box-shadow: var(--shadow);
 }
+.back-site { position: absolute; top: calc(18px + var(--safe-top)); left: 18px; z-index: 2; }
 .theme-toggle { position: absolute; top: 18px; right: 18px; width: 38px; height: 38px; padding: 0; }
 .brand { display: flex; align-items: center; gap: 14px; }
 .logo {

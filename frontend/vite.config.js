@@ -14,7 +14,8 @@ export default defineConfig({
         short_name: 'IT HubPro',
         description: 'Канбан-задачи, проекты, финансы и аналитика IT-компании',
         lang: 'ru',
-        start_url: '/',
+        // установленное приложение открывается сразу в кабинете; главная `/` — сайт для клиентов
+        start_url: '/#/cabinet',
         scope: '/',
         display: 'standalone',
         orientation: 'portrait',

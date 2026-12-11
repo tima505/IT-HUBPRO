@@ -2,6 +2,7 @@ import { createRouter, createWebHashHistory } from 'vue-router'
 import { useAuth } from './stores/auth'
 
 import Login from './views/Login.vue'
+import Landing from './views/public/Landing.vue'
 import AppLayout from './views/AppLayout.vue'
 const Dashboard = () => import('./views/admin/Dashboard.vue')
 const Projects = () => import('./views/admin/Projects.vue')
@@ -24,12 +25,15 @@ const Analytics = () => import('./views/Analytics.vue')
 const admin = { role: 'admin' }
 
 const routes = [
+  // публичный сайт для заказчиков: без входа — выбрать свой проект и поставить задачу рабочему
+  { path: '/', component: Landing, meta: { public: true } },
   { path: '/login', component: Login, meta: { public: true } },
+  // «Кабинет» — стартовая страница сотрудника по его роли (сюда же открывается приложение-PWA)
+  { path: '/cabinet', redirect: () => useAuth().home },
   {
     path: '/',
     component: AppLayout,
     children: [
-      { path: '', redirect: () => useAuth().home },
       // общие разделы — для любой роли
       { path: 'tasks', component: Tasks },
       { path: 'plan', component: Plan },

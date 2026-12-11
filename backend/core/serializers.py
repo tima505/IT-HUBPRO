@@ -7,9 +7,9 @@ from rest_framework import serializers
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 
 from .models import (
-    Bucket, Expense, GlobalSettings, Notification, Payer, Payment, PaymentKind, Project,
-    PlanItem, ProjectComment, ReviewStatus, Server, ServerRenewal, SubTask, Task, TaskStatus, User,
-    WorkerPayout, money, term_end,
+    Bucket, Expense, GlobalSettings, Notification, Payer, Payment, PaymentKind,
+    Project, PlanItem, ProjectComment, ProjectStatus, ReviewStatus, Server, ServerRenewal, SubTask, Task,
+    TaskPriority, TaskStatus, User, WorkerPayout, money, term_end,
 )
 
 
@@ -158,6 +158,7 @@ class UserManageSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         fields = ['id', 'username', 'full_name', 'phone', 'roles', 'roles_display', 'password',
+                  'specialty', 'about', 'show_on_site',
                   'projects_count', 'reviewed_count', 'total_earned']
 
     def get_roles_display(self, obj):
@@ -502,7 +503,8 @@ class ProjectSerializer(serializers.ModelSerializer):
                   'has_monthly', 'monthly_amount', 'monthly_next_due',
                   'total_price', 'start_date', 'deadline_date', 'beta_date',
                   'finished_date', 'deadline_status',
-                  'status', 'status_display', 'payments', 'payouts', 'servers', 'totals', 'created_at']
+                  'status', 'status_display', 'show_on_site',
+                  'payments', 'payouts', 'servers', 'totals', 'created_at']
         read_only_fields = ['review_status', 'reviewer']
         extra_kwargs = {'price': {'min_value': Decimal('0')}, 'worker_amount': {'min_value': Decimal('0')},
                         'monthly_amount': {'min_value': Decimal('0')}}
@@ -751,9 +753,9 @@ class TaskSerializer(serializers.ModelSerializer):
         model = Task
         fields = ['id', 'title', 'description', 'assignee', 'assignee_name', 'created_by', 'created_by_name',
                   'project', 'project_name', 'status', 'status_display', 'priority', 'priority_display',
-                  'deadline', 'deadline_state', 'position', 'completed_at',
+                  'deadline', 'deadline_state', 'position', 'completed_at', 'client_name', 'client_phone',
                   'subtasks', 'subtasks_total', 'subtasks_done', 'created_at', 'updated_at']
-        read_only_fields = ['created_by', 'completed_at', 'position']
+        read_only_fields = ['created_by', 'completed_at', 'position', 'client_name', 'client_phone']
         extra_kwargs = {'assignee': {'required': False}}
 
     def get_assignee_name(self, obj):
@@ -871,3 +873,116 @@ class ExpenseSerializer(serializers.ModelSerializer):
         if not inst or 'amount' in attrs or 'paid_from' in attrs:
             check_balance(bucket, amount, refund)
         return attrs
+
+
+# --------------------------------------------------------------------------- #
+#  Публичный сайт: рабочие и заявки клиентов (без входа)
+# --------------------------------------------------------------------------- #
+def public_workers():
+    """Рабочие, которых видно на сайте: активные, с ФИО и не скрытые админом."""
+    return (User.with_role(User.Role.WORKER)
+            .filter(is_active=True, show_on_site=True).exclude(full_name='')
+            .order_by('full_name'))
+
+
+class PublicWorkerSerializer(serializers.ModelSerializer):
+    """Публичная карточка рабочего. Только то, что можно показать всем:
+    без логина, телефона, денег и ролей."""
+    projects_done = serializers.SerializerMethodField()
+
+    class Meta:
+        model = User
+        fields = ['id', 'full_name', 'specialty', 'about', 'projects_done']
+
+    def get_projects_done(self, obj):
+        return obj.projects.filter(status=ProjectStatus.DONE).count()
+
+
+def public_projects():
+    """Проекты, которые видно на сайте: активные и не скрытые админом."""
+    return Project.objects.filter(status=ProjectStatus.ACTIVE, show_on_site=True).order_by('name')
+
+
+class PublicProjectSerializer(serializers.ModelSerializer):
+    """Проект на сайте — только название. Деньги, клиент, сроки и описание не показываются.
+    `worker` — исполнитель проекта, если он есть на сайте: его подставляем по умолчанию."""
+    worker = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Project
+        fields = ['id', 'name', 'worker']
+
+    def get_worker(self, obj):
+        w = obj.worker
+        return w.id if w.is_active and w.show_on_site and w.full_name else None
+
+
+MAX_DEADLINE_DAYS = 3 * 365
+
+
+class PublicTaskSerializer(serializers.ModelSerializer):
+    """Задача от заказчика с сайта: сразу попадает рабочему в «К выполнению».
+    `website` — ловушка для ботов: человек его не видит и не заполняет."""
+    website = serializers.CharField(required=False, allow_blank=True, write_only=True)
+    project = serializers.PrimaryKeyRelatedField(queryset=Project.objects.none(), label='Проект')
+    assignee = serializers.PrimaryKeyRelatedField(queryset=User.objects.none(), label='Рабочий')
+    priority = serializers.ChoiceField(choices=[TaskPriority.MEDIUM, TaskPriority.HIGH], required=False,
+                                       default=TaskPriority.MEDIUM)
+
+    class Meta:
+        model = Task
+        fields = ['id', 'project', 'assignee', 'title', 'description', 'deadline', 'priority',
+                  'client_name', 'client_phone', 'website']
+        read_only_fields = ['id']
+        extra_kwargs = {
+            'title': {'max_length': 200},
+            'description': {'required': False, 'allow_blank': True, 'max_length': 3000},
+            'deadline': {'required': False, 'allow_null': True},
+            'client_name': {'required': True, 'allow_blank': False},
+            'client_phone': {'required': False, 'allow_blank': True},
+        }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['project'].queryset = public_projects()
+        self.fields['assignee'].queryset = public_workers()
+
+    def validate_title(self, value):
+        value = value.strip()
+        if len(value) < 3:
+            raise serializers.ValidationError('Коротко напишите, что нужно сделать.')
+        return value
+
+    def validate_client_name(self, value):
+        value = value.strip()
+        if len(value) < 2:
+            raise serializers.ValidationError('Как к вам обращаться?')
+        return value
+
+    def validate_client_phone(self, value):
+        value = value.strip()
+        if not value:
+            return value
+        digits = ''.join(ch for ch in value if ch.isdigit())
+        if not 10 <= len(digits) <= 15 or any(ch not in '0123456789+-() ' for ch in value):
+            raise serializers.ValidationError('Укажите номер телефона, например +7 700 000 00 00.')
+        return value
+
+    def validate_deadline(self, value):
+        if value is None:
+            return value
+        today = timezone.localdate()
+        if value < today:
+            raise serializers.ValidationError('Дедлайн не может быть в прошлом.')
+        if value > today + timedelta(days=MAX_DEADLINE_DAYS):
+            raise serializers.ValidationError('Дедлайн слишком далеко — не больше трёх лет.')
+        return value
+
+    def create(self, validated_data):
+        validated_data.pop('website', None)
+        validated_data['description'] = validated_data.get('description', '').strip()
+        validated_data['status'] = TaskStatus.TODO
+        # в конец колонки «К выполнению», как и обычная новая задача
+        last = Task.objects.filter(status=TaskStatus.TODO).order_by('-position').first()
+        validated_data['position'] = (last.position + 1) if last else 0
+        return super().create(validated_data)

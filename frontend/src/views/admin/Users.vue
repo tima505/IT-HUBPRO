@@ -25,7 +25,10 @@
           <span v-for="r in u.roles" :key="r" class="badge" :class="roleCls[r]">{{ roleLabel[r] }}</span>
           <span v-if="u.id === auth.user?.id" class="badge gray">это вы</span>
         </div>
-        <div class="muted small">@{{ u.username }}</div>
+        <div class="muted small">@{{ u.username }}<template v-if="u.roles.includes('worker') && u.specialty"> · {{ u.specialty }}</template></div>
+        <div v-if="u.roles.includes('worker')" class="small row gap-4" :class="u.show_on_site && u.full_name ? 'on-site' : 'muted'">
+          <Icon name="eye" :size="14" /> {{ u.show_on_site && u.full_name ? 'Принимает задачи с сайта' : 'Скрыт с сайта' }}
+        </div>
         <div v-if="u.phone" class="muted small row gap-8"><Icon name="phone" :size="14" /> {{ u.phone }}</div>
 
         <div class="ustats">
@@ -71,6 +74,25 @@
         </div>
       </div>
 
+      <!-- публичная карточка на сайте для клиентов — только у рабочих -->
+      <transition name="pop">
+        <div v-if="form.roles.includes('worker')" class="site-box">
+          <div class="row between gap-12">
+            <div>
+              <b class="row gap-8"><Icon name="eye" :size="15" /> Принимать задачи с сайта</b>
+              <div class="muted small">Заказчики на сайте смогут отправлять ему задачи. Видно только ФИО и специальность — без логина и телефона.</div>
+            </div>
+            <label class="switch" :title="form.show_on_site ? 'Показывается на сайте' : 'Скрыт с сайта'">
+              <input type="checkbox" v-model="form.show_on_site" />
+              <span class="track"><span class="knob"></span></span>
+            </label>
+          </div>
+          <div v-if="form.show_on_site" class="grid-2 mt-8">
+            <div class="field"><label>Специальность</label><input v-model="form.specialty" class="input" placeholder="Frontend, дизайн, мобильные приложения" maxlength="100" /></div>
+            <div class="field"><label>О себе (коротко)</label><input v-model="form.about" class="input" placeholder="5 лет в веб-разработке, делаю сайты под ключ" maxlength="300" /></div>
+          </div>
+        </div>
+      </transition>
 
       <transition name="pop"><div v-if="error" class="badge red" style="margin-top: 8px">{{ error }}</div></transition>
       <div class="row between mt-16">
@@ -149,7 +171,7 @@ const show = ref(false)
 const busy = ref(false)
 const error = ref('')
 const editing = ref(null)
-const blank = () => ({ roles: ['worker'], full_name: '', username: '', phone: '', password: '' })
+const blank = () => ({ roles: ['worker'], full_name: '', username: '', phone: '', password: '', specialty: '', about: '', show_on_site: true })
 const form = reactive(blank())
 
 const valid = computed(() =>
@@ -162,14 +184,16 @@ function openCreate() {
 }
 function openEdit(u) {
   editing.value = u
-  Object.assign(form, { roles: [...u.roles], full_name: u.full_name, username: u.username, phone: u.phone, password: '' })
+  Object.assign(form, { roles: [...u.roles], full_name: u.full_name, username: u.username, phone: u.phone, password: '',
+    specialty: u.specialty || '', about: u.about || '', show_on_site: u.show_on_site })
   error.value = ''; show.value = true
 }
 
 async function save() {
   busy.value = true; error.value = ''
   try {
-    const body = { full_name: form.full_name.trim(), username: form.username.trim(), phone: form.phone.trim(), roles: form.roles }
+    const body = { full_name: form.full_name.trim(), username: form.username.trim(), phone: form.phone.trim(), roles: form.roles,
+      specialty: form.specialty.trim(), about: form.about.trim(), show_on_site: form.show_on_site }
     if (form.password) body.password = form.password
     if (editing.value) await api.patch(`/users/${editing.value.id}/`, body)
     else await api.post('/users/', body)
@@ -223,5 +247,14 @@ onMounted(load)
 .role-opt .box svg { opacity: 0; transform: scale(.5); transition: all .2s; }
 .role-opt.on .box svg { opacity: 1; transform: scale(1); }
 .role-txt { display: flex; flex-direction: column; gap: 2px; }
+
+.on-site { color: var(--ok-fg); }
+.site-box { margin-top: 12px; padding: 14px; border-radius: 14px; border: 1px dashed var(--stroke-strong); background: var(--card-2); }
+.switch { flex-shrink: 0; cursor: pointer; }
+.switch input { display: none; }
+.switch .track { display: block; width: 44px; height: 26px; border-radius: 99px; background: var(--neutral-bg); border: 1px solid var(--stroke-strong); position: relative; transition: background .25s; }
+.switch .knob { position: absolute; top: 2px; left: 2px; width: 20px; height: 20px; border-radius: 50%; background: #fff; box-shadow: 0 2px 6px rgba(0,0,0,.3); transition: transform .3s cubic-bezier(.16,1,.3,1); }
+.switch input:checked + .track { background: var(--brand); border-color: var(--brand); }
+.switch input:checked + .track .knob { transform: translateX(18px); }
 
 </style>

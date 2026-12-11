@@ -88,7 +88,12 @@ class User(AbstractUser):
     full_name = models.CharField('ФИО', max_length=150, blank=True)
     phone = models.CharField('Телефон', max_length=30, blank=True)
 
-    ROLE_FIELDS = {Role.ADMIN: 'role_admin', Role.WORKER: 'role_worker', Role.TESTER: 'role_tester'}
+    # Публичная карточка на сайте (видна клиентам без входа). Телефон и логин там не показываются.
+    specialty = models.CharField('Специальность', max_length=100, blank=True)
+    about = models.CharField('О себе', max_length=300, blank=True)
+    show_on_site = models.BooleanField('Показывать на сайте', default=True)
+
+    ROLE_FIELDS ={Role.ADMIN: 'role_admin', Role.WORKER: 'role_worker', Role.TESTER: 'role_tester'}
 
     @property
     def roles(self) -> list:
@@ -190,6 +195,8 @@ class Project(models.Model):
     finished_date = models.DateField('Фактическая сдача рабочим', null=True, blank=True)
 
     status = models.CharField(max_length=10, choices=ProjectStatus.choices, default=ProjectStatus.ACTIVE)
+    # активный проект виден на сайте: заказчик выбирает его и ставит задачу рабочему (без входа)
+    show_on_site = models.BooleanField('Показывать на сайте', default=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -419,6 +426,7 @@ class Notification(models.Model):
         PROJECT = 'project', 'Проект'
         REVIEW = 'review', 'Проверка'
         TASK = 'task', 'Задача'
+        CLIENT = 'client', 'Задача от заказчика'
 
     recipient = models.ForeignKey(User, on_delete=models.CASCADE, related_name='notifications')
     kind = models.CharField(max_length=10, choices=Kind.choices)
@@ -460,6 +468,9 @@ class Task(models.Model):
     priority = models.CharField('Приоритет', max_length=10, choices=TaskPriority.choices,
                                 default=TaskPriority.MEDIUM)
     deadline = models.DateField('Дедлайн', null=True, blank=True)
+    # задача от заказчика с сайта (created_by пустой): кто прислал — чтобы рабочий мог связаться
+    client_name = models.CharField('Заказчик', max_length=100, blank=True)
+    client_phone = models.CharField('Телефон заказчика', max_length=30, blank=True)
     position = models.PositiveIntegerField(default=0)  # порядок внутри колонки
     completed_at = models.DateTimeField('Выполнена', null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)

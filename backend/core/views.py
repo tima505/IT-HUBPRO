@@ -5,20 +5,23 @@ from django.db.models import ProtectedError, Q
 from django.utils import timezone
 from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action, api_view, permission_classes
-from rest_framework.permissions import BasePermission, IsAuthenticated
+from rest_framework.permissions import AllowAny, BasePermission, IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.throttling import AnonRateThrottle
 from rest_framework.views import APIView
 from rest_framework_simplejwt.views import TokenObtainPairView
 
 from .exceptions import validate_or_raise
 from .models import (
-    Bucket, Expense, ExpenseCategory, GlobalSettings, Notification, Payment, PaymentKind, PlanItem,
+    Bucket, Expense, ExpenseCategory, GlobalSettings, Notification, Payment,
+    PaymentKind, PlanItem,
     PlanPeriod, Project,
     ProjectComment, ProjectStatus, ReviewStatus, Server, ServerRenewal,
     ServerStatus, SubTask, Task, TaskStatus, User, WorkerPayout, term_end, week_start,
 )
 from .serializers import (
-    AddPaymentSerializer, CarryOverSerializer, ExpenseSerializer, FinishSerializer, PlanItemSerializer, GlobalSettingsSerializer, MonthlyPaymentSerializer,
+    AddPaymentSerializer, CarryOverSerializer, PublicProjectSerializer, PublicTaskSerializer,
+    PublicWorkerSerializer, public_projects, public_workers, ExpenseSerializer, FinishSerializer, PlanItemSerializer, GlobalSettingsSerializer, MonthlyPaymentSerializer,
     MyTokenObtainPairSerializer, NotificationSerializer, ProfileSerializer, ProjectCreateSerializer,
     ProjectSerializer, RenewSerializer, ServerSerializer, SubTaskSerializer, TaskSerializer,
     UserManageSerializer, UserSerializer, WorkerPayoutCreateSerializer, WorkerProjectSerializer,
@@ -26,7 +29,7 @@ from .serializers import (
 )
 from .services import (
     _admins, _testers, activity_log, debts_summary, expense_report, finance_breakdown, finance_summary, fund_balances,
-    generate_notifications, generate_task_notifications, notify_review, notify_task_assigned,
+    generate_notifications, generate_task_notifications, notify_client_task, notify_review, notify_task_assigned,
     plan_stats, refresh_server_statuses, task_report, team_plans, worker_earnings,
 )
 
@@ -713,3 +716,44 @@ class SettingsView(APIView):
         serializer.is_valid(raise_exception=True)
         serializer.save()
         return Response(serializer.data)
+
+
+# --------------------------------------------------------------------------- #
+#  Публичный сайт (без входа): список рабочих и заявка клиента
+# --------------------------------------------------------------------------- #
+class PublicTaskThrottle(AnonRateThrottle):
+    """Не больше N задач с одного IP в час — защита от спама."""
+    scope = 'public_tasks'
+
+
+class PublicSiteView(APIView):
+    """Всё для главной страницы: проекты и рабочие (только публичные поля)."""
+    # без аутентификации: просроченный токен в браузере не должен ломать публичную страницу
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        return Response({
+            'projects': PublicProjectSerializer(public_projects().select_related('worker'), many=True).data,
+            'workers': PublicWorkerSerializer(public_workers(), many=True).data,
+        })
+
+
+class PublicTaskView(APIView):
+    """Заказчик без входа ставит задачу рабочему по своему проекту."""
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        serializer = PublicTaskSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        # лимит считаем только по прошедшим проверку задачам: опечатки в форме не блокируют человека
+        throttle = PublicTaskThrottle()
+        if not throttle.allow_request(request, self):
+            self.throttled(request, throttle.wait())
+        if serializer.validated_data.get('website'):
+            # бот заполнил скрытое поле — делаем вид, что всё хорошо, но не сохраняем
+            return Response({'id': 0}, status=status.HTTP_201_CREATED)
+        task = serializer.save()
+        notify_client_task(task)
+        return Response({'id': task.id}, status=status.HTTP_201_CREATED)

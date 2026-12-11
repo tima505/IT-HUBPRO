@@ -7,7 +7,7 @@ from rest_framework.test import APIClient
 
 from .models import (
     Bucket, GlobalSettings, Notification, Payment, PaymentKind, Project, Server, ServerRenewal,
-    ServerStatus, User, WorkerPayout,
+    ServerStatus, Task, User, WorkerPayout,
 )
 from .services import fund_balances, generate_notifications
 
@@ -989,3 +989,102 @@ class ExpenseTests(BaseAPITest):
         self.assertEqual({f['key']: f['amount'] for f in data['by_fund']}, {'company': 110000, 'fund20': 30000})
         self.assertEqual((len(data['client_paid']), data['client_paid_total']), (1, 99000))
         self.assertEqual(self.api.get('/api/expenses/report/?from=2026-05-01&to=2026-01-01').status_code, 400)
+
+
+# --------------------------------------------------------------------------- #
+#  Публичный сайт: заказчик выбирает проект и ставит задачу рабочему без входа
+# --------------------------------------------------------------------------- #
+class PublicSiteTests(TestCase):
+    def setUp(self):
+        from django.core.cache import cache
+        cache.clear()  # лимит хранится в кэше — между тестами сбрасываем
+        self.admin = User.objects.create_user('boss', password='x' * 8, role_admin=True, full_name='Босс')
+        self.worker = User.objects.create_user('aidos', password='x' * 8, role_worker=True, full_name='Айдос',
+                                               phone='+77001112233', specialty='Backend')
+        self.other = User.objects.create_user('dana', password='x' * 8, role_worker=True, full_name='Дана')
+        self.hidden = User.objects.create_user('hid', password='x' * 8, role_worker=True, full_name='Скрытый',
+                                               show_on_site=False)
+        dates = dict(start_date=date(2026, 1, 1), deadline_date=date(2027, 2, 1))
+        self.p = Project.objects.create(name='1English', worker=self.worker, price=Decimal('900000'),
+                                        client_name='Секретный клиент', client_phone='+77009998877', **dates)
+        self.done = Project.objects.create(name='Старый', worker=self.worker, status='done', **dates)
+        self.private = Project.objects.create(name='Внутренний', worker=self.other, show_on_site=False, **dates)
+        self.anon = APIClient()
+
+    def task(self, **extra):
+        body = {'project': self.p.id, 'assignee': self.other.id, 'title': 'Поменять баннер',
+                'description': 'На главной поставить новый баннер.', 'client_name': 'Ерлан',
+                'client_phone': '+7 701 123 45 67', 'deadline': str(timezone.localdate() + timedelta(days=5))}
+        body.update(extra)
+        return self.anon.post('/api/public/tasks/', body, format='json')
+
+    def test_site_lists_only_public_data(self):
+        r = self.anon.get('/api/public/site/')
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.data['projects'], [{'id': self.p.id, 'name': '1English', 'worker': self.worker.id}])
+        self.assertEqual([w['full_name'] for w in r.data['workers']], ['Айдос', 'Дана'])
+        self.assertEqual(set(r.data['workers'][0]), {'id', 'full_name', 'specialty', 'about', 'projects_done'})
+        self.assertNotIn('Секретный', str(r.content, 'utf-8'))  # клиент, телефон и деньги проекта не видны
+        self.assertNotIn('900000', str(r.content, 'utf-8'))
+
+    def test_project_worker_hidden_from_site_is_not_suggested(self):
+        self.worker.show_on_site = False
+        self.worker.save()
+        self.assertIsNone(self.anon.get('/api/public/site/').data['projects'][0]['worker'])
+
+    def test_public_works_with_stale_token(self):
+        self.anon.credentials(HTTP_AUTHORIZATION='Bearer broken.token.here')
+        self.assertEqual(self.anon.get('/api/public/site/').status_code, 200)
+        self.assertEqual(self.task().status_code, 201)
+
+    def test_task_goes_straight_to_worker(self):
+        r = self.task(priority='high')
+        self.assertEqual(r.status_code, 201)
+        t = Task.objects.get(id=r.data['id'])
+        self.assertEqual((t.assignee, t.project, t.status, t.priority, t.created_by, t.client_name),
+                         (self.other, self.p, 'todo', 'high', None, 'Ерлан'))
+        self.assertEqual(Notification.objects.get(recipient=self.other).kind, 'client')
+        self.assertTrue(Notification.objects.filter(recipient=self.admin, kind='client').exists())
+        # рабочий видит задачу у себя на доске вместе с данными заказчика
+        w = APIClient(); w.force_authenticate(self.other)
+        mine = w.get('/api/tasks/', {'assignee': 'me'}).data
+        self.assertEqual([(x['title'], x['client_name'], x['client_phone']) for x in mine],
+                         [('Поменять баннер', 'Ерлан', '+7 701 123 45 67')])
+
+    def test_optional_fields(self):
+        r = self.task(description='', deadline=None, client_phone='')
+        self.assertEqual(r.status_code, 201)
+        t = Task.objects.get(id=r.data['id'])
+        self.assertEqual((t.description, t.deadline, t.priority), ('', None, 'medium'))
+
+    def test_validation(self):
+        past = str(timezone.localdate() - timedelta(days=1))
+        for extra in ({'deadline': past}, {'client_phone': '123'}, {'client_name': ' '}, {'title': 'a'},
+                      {'project': self.done.id}, {'project': self.private.id}, {'assignee': self.hidden.id},
+                      {'assignee': self.admin.id}, {'priority': 'low'}):
+            r = self.task(**extra)
+            self.assertEqual(r.status_code, 400, extra)
+            self.assertTrue(r.data['detail'])
+        self.assertFalse(Task.objects.exists())
+
+    def test_honeypot_is_not_saved(self):
+        self.assertEqual(self.task(website='http://spam.example').status_code, 201)
+        self.assertFalse(Task.objects.exists())
+
+    def test_rate_limit(self):
+        for _ in range(3):  # ошибки в форме лимит не тратят
+            self.assertEqual(self.task(client_phone='1').status_code, 400)
+        for _ in range(20):
+            self.assertEqual(self.task().status_code, 201)
+        r = self.task()
+        self.assertEqual(r.status_code, 429)
+        self.assertTrue(r.data['detail'])
+
+    def test_admin_hides_project_and_worker(self):
+        admin = APIClient(); admin.force_authenticate(self.admin)
+        self.assertEqual(admin.patch(f'/api/projects/{self.p.id}/', {'show_on_site': False}, format='json').status_code, 200)
+        self.assertEqual(admin.patch(f'/api/users/{self.other.id}/', {'specialty': 'UI', 'show_on_site': False},
+                                     format='json').status_code, 200)
+        site = self.anon.get('/api/public/site/').data
+        self.assertEqual(site['projects'], [])
+        self.assertEqual([w['full_name'] for w in site['workers']], ['Айдос'])

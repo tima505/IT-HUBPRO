@@ -153,6 +153,13 @@
           </div>
         </div>
 
+        <div class="opt" :class="{ on: form.show_on_site }">
+          <label class="switch-row">
+            <span class="grow"><b>Показывать на сайте</b><span class="muted small">Заказчик сможет выбрать проект на главной и поставить задачу рабочему</span></span>
+            <input type="checkbox" v-model="form.show_on_site" class="switch" />
+          </label>
+        </div>
+
         <div v-if="!isEdit" class="opt" :class="{ on: form.has_server }">
           <label class="switch-row">
             <span class="grow"><b>Куплен сервер</b><span class="muted small">Добавится в «Серверы» с напоминаниями</span></span>
@@ -225,7 +232,7 @@ const form = reactive({
   name: '', description: '', worker: null, client_name: '', client_phone: '',
   price: null, worker_amount: null, prepayment: null, prepayment_date: today,
   start_date: today, deadline_date: '', beta_date: '',
-  has_monthly: false, monthly_amount: null, fund1_rate: null, fund2_rate: null,
+  has_monthly: false, monthly_amount: null, fund1_rate: null, fund2_rate: null, show_on_site: true,
   has_server: false, server_label: '', server_login: '', server_password: '', server_purchase_date: today,
   server_months: 12, server_days: null, server_amount: null, server_paid_by: 'company', server_paid_from: 'company',
   own_rates: false,
@@ -313,6 +320,7 @@ async function save() {
     price: form.price || 0, worker_amount: form.worker_amount || 0,
     start_date: form.start_date, deadline_date: form.deadline_date, beta_date: form.beta_date || null,
     has_monthly: form.has_monthly, monthly_amount: form.has_monthly ? form.monthly_amount : null,
+    show_on_site: form.show_on_site,
     // свои ставки проекта; выключено — берутся общие из настроек
     fund1_rate: ownRates.value && form.fund1_rate !== '' ? form.fund1_rate : null,
     fund2_rate: ownRates.value && form.fund2_rate !== '' ? form.fund2_rate : null,
@@ -366,6 +374,7 @@ onMounted(async () => {
       price: Number(pr.price) || null, worker_amount: Number(pr.worker_amount) || null,
       start_date: pr.start_date, deadline_date: pr.deadline_date, beta_date: pr.beta_date || '',
       has_monthly: pr.has_monthly, monthly_amount: pr.monthly_amount ? Number(pr.monthly_amount) : null,
+      show_on_site: pr.show_on_site,
       fund1_rate: pr.fund1_rate, fund2_rate: pr.fund2_rate,
     })
     ownRates.value = pr.fund1_rate !== null || pr.fund2_rate !== null

@@ -244,7 +244,7 @@ const initials = computed(() => {
   return n.split(' ').map(s => s[0]).slice(0, 2).join('').toUpperCase()
 })
 
-const notifIcon = { server: 'server', project: 'calendar', task: 'kanban', review: 'shield' }
+const notifIcon = { server: 'server', project: 'calendar', task: 'kanban', review: 'shield', client: 'briefcase' }
 const unread = ref(0)
 const counts = ref({ due: 0, tasks: 0, review: 0 })
 const bellOpen = ref(false)

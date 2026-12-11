@@ -326,6 +326,22 @@ def notify_task_assigned(task, by_user):
             f'task:{task.id}:assigned:{task.assignee_id}')
 
 
+def notify_client_task(task):
+    """Задача от заказчика с сайта — колокольчик у рабочего и у всех админов."""
+    who = task.client_name + (f' ({task.client_phone})' if task.client_phone else '')
+    deadline = f' Срок: {task.deadline:%d.%m.%Y}.' if task.deadline else ''
+    project = task.project.name if task.project_id else '—'
+    _create(task.assignee, Notification.Kind.CLIENT, 'Задача от заказчика',
+            f'{who} — проект «{project}»: «{task.title}».{deadline}',
+            f'client-task:{task.id}:{task.assignee_id}')
+    for admin in _admins():
+        if admin.id == task.assignee_id:
+            continue
+        _create(admin, Notification.Kind.CLIENT, 'Задача от заказчика',
+                f'{who} поставил(а) задачу «{task.title}» по проекту «{project}» → {task.assignee}.{deadline}',
+                f'client-task:{task.id}:{admin.id}')
+
+
 def generate_task_notifications(user):
     """Дедлайны задач пользователя: завтра, сегодня, просрочено."""
     today = timezone.localdate()

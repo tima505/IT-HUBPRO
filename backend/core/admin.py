@@ -2,7 +2,8 @@ from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 
 from .models import (
-    Notification, Payment, Project, ProjectComment, Server, ServerRenewal, SubTask, Task, User, WorkerPayout,
+    Notification, Payment, Project, ProjectComment, Server, ServerRenewal, SubTask, Task, User,
+    WorkerPayout,
 )
 
 
@@ -19,10 +20,12 @@ class UserAdmin(BaseUserAdmin):
     ordering = ('username',)
 
     fieldsets = BaseUserAdmin.fieldsets + (
-        ('IT HubPro', {'fields': ('role_admin', 'role_worker', 'role_tester', 'full_name', 'phone')}),
+        ('IT HubPro', {'fields': ('role_admin', 'role_worker', 'role_tester', 'full_name', 'phone',
+                                  'specialty', 'about', 'show_on_site')}),
     )
     add_fieldsets = BaseUserAdmin.add_fieldsets + (
-        ('IT HubPro', {'fields': ('role_admin', 'role_worker', 'role_tester', 'full_name', 'phone')}),
+        ('IT HubPro', {'fields': ('role_admin', 'role_worker', 'role_tester', 'full_name', 'phone',
+                                  'specialty', 'about', 'show_on_site')}),
     )
 
 
@@ -35,3 +38,4 @@ admin.site.register(Notification)
 admin.site.register(WorkerPayout)
 admin.site.register(Task)
 admin.site.register(SubTask)
+

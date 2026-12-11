@@ -4,7 +4,7 @@ from rest_framework.routers import DefaultRouter
 from rest_framework_simplejwt.views import TokenRefreshView
 
 from core.views import (
-    DebtsView, ExpenseViewSet, FinanceView, HistoryView, MyTokenObtainPairView, NotificationViewSet, PlanViewSet, ProjectViewSet,
+    PublicSiteView, PublicTaskView, DebtsView, ExpenseViewSet, FinanceView, HistoryView, MyTokenObtainPairView, NotificationViewSet, PlanViewSet, ProjectViewSet,
     ServerViewSet, SettingsView, SubTaskViewSet, TaskViewSet, UserViewSet, WorkerDashboardView, me,
 )
 
@@ -28,5 +28,8 @@ urlpatterns = [
     path('api/history/', HistoryView.as_view()),
     path('api/settings/', SettingsView.as_view()),
     path('api/worker/dashboard/', WorkerDashboardView.as_view()),
+    # публичный сайт — без входа
+    path('api/public/site/', PublicSiteView.as_view()),
+    path('api/public/tasks/', PublicTaskView.as_view()),
     path('api/', include(router.urls)),
 ]

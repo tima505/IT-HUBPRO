@@ -2,6 +2,7 @@
   <article class="tcard" :class="['prio-' + task.priority, { done: task.status === 'done' }]" @click="$emit('open', task)">
     <div class="t-top">
       <span v-if="task.project_name" class="t-project ellipsis"><Icon name="folder" :size="12" /> {{ task.project_name }}</span>
+      <span v-if="task.client_name" class="t-client" :title="'Задача от заказчика: ' + task.client_name">от заказчика</span>
       <span class="t-prio" :title="'Приоритет: ' + task.priority_display">{{ prioLabel[task.priority] }}</span>
     </div>
 
@@ -72,6 +73,8 @@ function initials(name = '') {
 .prio-low { --prio: var(--c-sky); }
 .t-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 18px; }
 .t-project { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); max-width: 70%; }
+.t-client { margin-left: auto; font-size: 10.5px; font-weight: 700; padding: 2px 7px; border-radius: 99px; background: var(--info-bg); color: var(--info-fg); white-space: nowrap; }
+.t-client + .t-prio { margin-left: 0; }
 .t-prio { margin-left: auto; font-family: var(--font-mono); font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: var(--prio); font-weight: 600; }
 .t-title { margin: 0; font-size: 14.5px; font-weight: 600; line-height: 1.4; word-break: break-word; }
 .t-sub { display: flex; align-items: center; gap: 8px; color: var(--muted); }
