@@ -753,9 +753,10 @@ class TaskSerializer(serializers.ModelSerializer):
         model = Task
         fields = ['id', 'title', 'description', 'assignee', 'assignee_name', 'created_by', 'created_by_name',
                   'project', 'project_name', 'status', 'status_display', 'priority', 'priority_display',
-                  'deadline', 'deadline_state', 'position', 'completed_at', 'client_name', 'client_phone',
+                  'deadline', 'deadline_state', 'position', 'completed_at',
+                  'from_site', 'client_name', 'client_phone',
                   'subtasks', 'subtasks_total', 'subtasks_done', 'created_at', 'updated_at']
-        read_only_fields = ['created_by', 'completed_at', 'position', 'client_name', 'client_phone']
+        read_only_fields = ['created_by', 'completed_at', 'position', 'from_site', 'client_name', 'client_phone']
         extra_kwargs = {'assignee': {'required': False}}
 
     def get_assignee_name(self, obj):
@@ -917,11 +918,28 @@ class PublicProjectSerializer(serializers.ModelSerializer):
         return w.id if w.is_active and w.show_on_site and w.full_name else None
 
 
+class PublicTaskListSerializer(serializers.ModelSerializer):
+    """Задача с сайта в публичном списке: что, где, у кого и в каком статусе.
+    Имя и телефон заказчика (из проекта) наружу не отдаются."""
+    project_name = serializers.CharField(source='project.name', read_only=True, default=None)
+    assignee_name = serializers.SerializerMethodField()
+    status_display = serializers.CharField(source='get_status_display', read_only=True)
+
+    class Meta:
+        model = Task
+        fields = ['id', 'title', 'description', 'project', 'project_name', 'assignee', 'assignee_name',
+                  'status', 'status_display', 'priority', 'deadline', 'created_at', 'completed_at']
+
+    def get_assignee_name(self, obj):
+        return obj.assignee.full_name or 'Рабочий'
+
+
 MAX_DEADLINE_DAYS = 3 * 365
 
 
 class PublicTaskSerializer(serializers.ModelSerializer):
     """Задача от заказчика с сайта: сразу попадает рабочему в «К выполнению».
+    Имя и телефон заказчика не спрашиваем — они уже есть в проекте.
     `website` — ловушка для ботов: человек его не видит и не заполняет."""
     website = serializers.CharField(required=False, allow_blank=True, write_only=True)
     project = serializers.PrimaryKeyRelatedField(queryset=Project.objects.none(), label='Проект')
@@ -931,15 +949,12 @@ class PublicTaskSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Task
-        fields = ['id', 'project', 'assignee', 'title', 'description', 'deadline', 'priority',
-                  'client_name', 'client_phone', 'website']
+        fields = ['id', 'project', 'assignee', 'title', 'description', 'deadline', 'priority', 'website']
         read_only_fields = ['id']
         extra_kwargs = {
             'title': {'max_length': 200},
             'description': {'required': False, 'allow_blank': True, 'max_length': 3000},
             'deadline': {'required': False, 'allow_null': True},
-            'client_name': {'required': True, 'allow_blank': False},
-            'client_phone': {'required': False, 'allow_blank': True},
         }
 
     def __init__(self, *args, **kwargs):
@@ -951,21 +966,6 @@ class PublicTaskSerializer(serializers.ModelSerializer):
         value = value.strip()
         if len(value) < 3:
             raise serializers.ValidationError('Коротко напишите, что нужно сделать.')
-        return value
-
-    def validate_client_name(self, value):
-        value = value.strip()
-        if len(value) < 2:
-            raise serializers.ValidationError('Как к вам обращаться?')
-        return value
-
-    def validate_client_phone(self, value):
-        value = value.strip()
-        if not value:
-            return value
-        digits = ''.join(ch for ch in value if ch.isdigit())
-        if not 10 <= len(digits) <= 15 or any(ch not in '0123456789+-() ' for ch in value):
-            raise serializers.ValidationError('Укажите номер телефона, например +7 700 000 00 00.')
         return value
 
     def validate_deadline(self, value):
@@ -982,6 +982,8 @@ class PublicTaskSerializer(serializers.ModelSerializer):
         validated_data.pop('website', None)
         validated_data['description'] = validated_data.get('description', '').strip()
         validated_data['status'] = TaskStatus.TODO
+        project = validated_data['project']
+        validated_data.update(from_site=True, client_name=project.client_name, client_phone=project.client_phone)
         # в конец колонки «К выполнению», как и обычная новая задача
         last = Task.objects.filter(status=TaskStatus.TODO).order_by('-position').first()
         validated_data['position'] = (last.position + 1) if last else 0

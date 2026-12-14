@@ -70,16 +70,16 @@
       </section>
 
       <!-- задача от заказчика с сайта: кто прислал и как связаться -->
-      <div v-if="task && !isNew && task.client_name" class="client-box">
+      <div v-if="task && !isNew && task.from_site" class="client-box">
         <Icon name="briefcase" :size="16" />
-        <span class="grow">От заказчика: <b>{{ task.client_name }}</b></span>
+        <span class="grow">От заказчика с сайта<template v-if="task.client_name">: <b>{{ task.client_name }}</b></template></span>
         <a v-if="task.client_phone" class="btn sm" :href="`tel:${task.client_phone.replace(/[^\d+]/g, '')}`">
           <Icon name="phone" :size="14" /> {{ task.client_phone }}
         </a>
       </div>
 
       <div v-if="task && !isNew" class="meta muted small">
-        Создал(а): {{ task.created_by_name || (task.client_name ? 'заказчик с сайта' : '—') }} · {{ formatDateTime(task.created_at) }}
+        Создал(а): {{ task.created_by_name || (task.from_site ? 'заказчик с сайта' : '—') }} · {{ formatDateTime(task.created_at) }}
         <template v-if="task.completed_at"> · выполнена {{ formatDateTime(task.completed_at) }}</template>
       </div>
 

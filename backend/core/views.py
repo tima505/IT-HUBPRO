@@ -20,7 +20,7 @@ from .models import (
     ServerStatus, SubTask, Task, TaskStatus, User, WorkerPayout, term_end, week_start,
 )
 from .serializers import (
-    AddPaymentSerializer, CarryOverSerializer, PublicProjectSerializer, PublicTaskSerializer,
+    AddPaymentSerializer, CarryOverSerializer, PublicProjectSerializer, PublicTaskListSerializer, PublicTaskSerializer,
     PublicWorkerSerializer, public_projects, public_workers, ExpenseSerializer, FinishSerializer, PlanItemSerializer, GlobalSettingsSerializer, MonthlyPaymentSerializer,
     MyTokenObtainPairSerializer, NotificationSerializer, ProfileSerializer, ProjectCreateSerializer,
     ProjectSerializer, RenewSerializer, ServerSerializer, SubTaskSerializer, TaskSerializer,
@@ -739,10 +739,25 @@ class PublicSiteView(APIView):
         })
 
 
+PUBLIC_TASKS_LIMIT = 200
+
+
 class PublicTaskView(APIView):
-    """Заказчик без входа ставит задачу рабочему по своему проекту."""
+    """Заказчик без входа: смотрит задачи, поставленные с сайта, и ставит новую рабочему.
+
+    В списке — только задачи с сайта (у них есть заказчик) и только по проектам, открытым на сайте:
+    внутренние задачи команды наружу не попадают. ?project=<id> — задачи одного проекта.
+    """
     authentication_classes = []
     permission_classes = [AllowAny]
+
+    def get(self, request):
+        qs = (Task.objects.filter(project__in=public_projects(), from_site=True)
+              .select_related('project', 'assignee').order_by('-created_at'))
+        project = request.query_params.get('project', '')
+        if project.isdigit():
+            qs = qs.filter(project_id=project)
+        return Response(PublicTaskListSerializer(qs[:PUBLIC_TASKS_LIMIT], many=True).data)
 
     def post(self, request):
         serializer = PublicTaskSerializer(data=request.data)

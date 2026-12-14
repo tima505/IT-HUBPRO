@@ -1013,8 +1013,8 @@ class PublicSiteTests(TestCase):
 
     def task(self, **extra):
         body = {'project': self.p.id, 'assignee': self.other.id, 'title': 'Поменять баннер',
-                'description': 'На главной поставить новый баннер.', 'client_name': 'Ерлан',
-                'client_phone': '+7 701 123 45 67', 'deadline': str(timezone.localdate() + timedelta(days=5))}
+                'description': 'На главной поставить новый баннер.',
+                'deadline': str(timezone.localdate() + timedelta(days=5))}
         body.update(extra)
         return self.anon.post('/api/public/tasks/', body, format='json')
 
@@ -1041,25 +1041,26 @@ class PublicSiteTests(TestCase):
         r = self.task(priority='high')
         self.assertEqual(r.status_code, 201)
         t = Task.objects.get(id=r.data['id'])
-        self.assertEqual((t.assignee, t.project, t.status, t.priority, t.created_by, t.client_name),
-                         (self.other, self.p, 'todo', 'high', None, 'Ерлан'))
+        # имя и телефон заказчика — из проекта, форма их не спрашивает
+        self.assertEqual((t.assignee, t.project, t.status, t.priority, t.created_by, t.from_site, t.client_name),
+                         (self.other, self.p, 'todo', 'high', None, True, 'Секретный клиент'))
         self.assertEqual(Notification.objects.get(recipient=self.other).kind, 'client')
         self.assertTrue(Notification.objects.filter(recipient=self.admin, kind='client').exists())
         # рабочий видит задачу у себя на доске вместе с данными заказчика
         w = APIClient(); w.force_authenticate(self.other)
         mine = w.get('/api/tasks/', {'assignee': 'me'}).data
-        self.assertEqual([(x['title'], x['client_name'], x['client_phone']) for x in mine],
-                         [('Поменять баннер', 'Ерлан', '+7 701 123 45 67')])
+        self.assertEqual([(x['title'], x['from_site'], x['client_name'], x['client_phone']) for x in mine],
+                         [('Поменять баннер', True, 'Секретный клиент', '+77009998877')])
 
     def test_optional_fields(self):
-        r = self.task(description='', deadline=None, client_phone='')
+        r = self.task(description='', deadline=None)
         self.assertEqual(r.status_code, 201)
         t = Task.objects.get(id=r.data['id'])
         self.assertEqual((t.description, t.deadline, t.priority), ('', None, 'medium'))
 
     def test_validation(self):
         past = str(timezone.localdate() - timedelta(days=1))
-        for extra in ({'deadline': past}, {'client_phone': '123'}, {'client_name': ' '}, {'title': 'a'},
+        for extra in ({'deadline': past}, {'title': 'a'}, {'project': None}, {'assignee': None},
                       {'project': self.done.id}, {'project': self.private.id}, {'assignee': self.hidden.id},
                       {'assignee': self.admin.id}, {'priority': 'low'}):
             r = self.task(**extra)
@@ -1073,7 +1074,7 @@ class PublicSiteTests(TestCase):
 
     def test_rate_limit(self):
         for _ in range(3):  # ошибки в форме лимит не тратят
-            self.assertEqual(self.task(client_phone='1').status_code, 400)
+            self.assertEqual(self.task(title='a').status_code, 400)
         for _ in range(20):
             self.assertEqual(self.task().status_code, 201)
         r = self.task()
@@ -1088,3 +1089,17 @@ class PublicSiteTests(TestCase):
         site = self.anon.get('/api/public/site/').data
         self.assertEqual(site['projects'], [])
         self.assertEqual([w['full_name'] for w in site['workers']], ['Айдос'])
+
+    def test_public_task_list(self):
+        mine = self.task().data['id']
+        Task.objects.create(title='Внутренняя', assignee=self.worker, project=self.p, created_by=self.admin)
+        Task.objects.create(title='Скрытый проект', assignee=self.other, project=self.private, from_site=True)
+        r = self.anon.get('/api/public/tasks/')
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual([t['id'] for t in r.data], [mine])  # только задачи с сайта и по открытым проектам
+        t = r.data[0]
+        self.assertEqual((t['project_name'], t['assignee_name'], t['status']), ('1English', 'Дана', 'todo'))
+        self.assertNotIn('client_phone', t)  # данные клиента из проекта наружу не отдаются
+        self.assertNotIn('client_name', t)
+        self.assertEqual(self.anon.get('/api/public/tasks/', {'project': self.private.id}).data, [])
+        self.assertEqual(len(self.anon.get('/api/public/tasks/', {'project': self.p.id}).data), 1)

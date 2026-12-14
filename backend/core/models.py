@@ -468,8 +468,10 @@ class Task(models.Model):
     priority = models.CharField('Приоритет', max_length=10, choices=TaskPriority.choices,
                                 default=TaskPriority.MEDIUM)
     deadline = models.DateField('Дедлайн', null=True, blank=True)
-    # задача от заказчика с сайта (created_by пустой): кто прислал — чтобы рабочий мог связаться
-    client_name = models.CharField('Заказчик', max_length=100, blank=True)
+    # задача от заказчика с сайта (created_by пустой). Имя и телефон берутся из проекта —
+    # копией на момент создания, чтобы рабочий видел, с кем связаться
+    from_site = models.BooleanField('С сайта (от заказчика)', default=False)
+    client_name = models.CharField('Заказчик', max_length=200, blank=True)
     client_phone = models.CharField('Телефон заказчика', max_length=30, blank=True)
     position = models.PositiveIntegerField(default=0)  # порядок внутри колонки
     completed_at = models.DateTimeField('Выполнена', null=True, blank=True)

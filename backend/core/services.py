@@ -328,7 +328,7 @@ def notify_task_assigned(task, by_user):
 
 def notify_client_task(task):
     """Задача от заказчика с сайта — колокольчик у рабочего и у всех админов."""
-    who = task.client_name + (f' ({task.client_phone})' if task.client_phone else '')
+    who = (task.client_name or 'Заказчик') + (f' ({task.client_phone})' if task.client_phone else '')
     deadline = f' Срок: {task.deadline:%d.%m.%Y}.' if task.deadline else ''
     project = task.project.name if task.project_id else '—'
     _create(task.assignee, Notification.Kind.CLIENT, 'Задача от заказчика',

@@ -2,7 +2,7 @@
   <article class="tcard" :class="['prio-' + task.priority, { done: task.status === 'done' }]" @click="$emit('open', task)">
     <div class="t-top">
       <span v-if="task.project_name" class="t-project ellipsis"><Icon name="folder" :size="12" /> {{ task.project_name }}</span>
-      <span v-if="task.client_name" class="t-client" :title="'Задача от заказчика: ' + task.client_name">от заказчика</span>
+      <span v-if="task.from_site" class="t-client" :title="'Задача от заказчика с сайта' + (task.client_name ? ': ' + task.client_name : '')">от заказчика</span>
       <span class="t-prio" :title="'Приоритет: ' + task.priority_display">{{ prioLabel[task.priority] }}</span>
     </div>
 
