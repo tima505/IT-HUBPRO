@@ -121,9 +121,15 @@ REST_FRAMEWORK = {
     'NUM_PROXIES': 1,
 }
 
+# Вход сохраняется надолго: пропуск (access) живёт сутки и сам продлевается по refresh-токену.
+# Refresh — 90 дней и обновляется при каждом продлении: кто заходит хотя бы раз в 3 месяца,
+# пароль больше не вводит. Старые refresh не отзываем — иначе две вкладки «выбивали» бы друг друга.
 SIMPLE_JWT = {
     'ACCESS_TOKEN_LIFETIME': timedelta(days=1),
-    'REFRESH_TOKEN_LIFETIME': timedelta(days=14),
+    'REFRESH_TOKEN_LIFETIME': timedelta(days=90),
+    'ROTATE_REFRESH_TOKENS': True,
+    'BLACKLIST_AFTER_ROTATION': False,
+    'UPDATE_LAST_LOGIN': True,
 }
 
 CORS_ALLOW_ALL_ORIGINS = True
@@ -151,3 +157,9 @@ SPECTACULAR_SETTINGS = {
     'PREPROCESSING_HOOKS': ['core.schema.drop_put'],
     'SCHEMA_PATH_PREFIX': r'/api/',
 }
+
+# --- Push-уведомления на телефон (Web Push). Ключи генерирует server-deploy.sh в .env ---
+VAPID_PUBLIC_KEY = os.environ.get('VAPID_PUBLIC_KEY', '')
+VAPID_PRIVATE_KEY = os.environ.get('VAPID_PRIVATE_KEY', '')
+VAPID_SUBJECT = os.environ.get('VAPID_SUBJECT', 'mailto:admin@inbrain.kz')
+PUSH_SYNC = False

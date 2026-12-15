@@ -7,7 +7,7 @@ export default defineConfig({
     vue(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['apple-touch-icon.png', 'favicon-64.png'],
+      includeAssets: ['apple-touch-icon.png', 'favicon-64.png', 'push-sw.js'],
       manifest: {
         id: '/',
         name: 'IT HubPro — задачи, проекты и финансы',
@@ -38,6 +38,8 @@ export default defineConfig({
         navigateFallback: '/index.html',
         navigateFallbackDenylist: [/^\/api\//, /^\/admin\//, /^\/static\//],
         cleanupOutdatedCaches: true,
+        // push-уведомления: обработчики push и нажатия на уведомление
+        importScripts: ['push-sw.js'],
         runtimeCaching: [
           {
             urlPattern: /^https:\/\/fonts\.(googleapis|gstatic)\.com\/.*/i,

@@ -1294,3 +1294,102 @@ class TaskChangeNotificationTests(BaseAPITest):
         for t in ('Б', 'В', 'Г'):
             self.api.patch(f'/api/tasks/{tid}/', {'title': t}, format='json')
         self.assertEqual(sum(1 for n in self.notes(self.worker) if n[0] == 'Задача изменена'), 3)
+
+
+# --------------------------------------------------------------------------- #
+#  Push-уведомления и долгий вход
+# --------------------------------------------------------------------------- #
+import json as _json
+from unittest import mock
+
+from django.core.management import call_command
+from django.test import override_settings
+
+from .models import PushSubscription
+from .push import generate_vapid_keys
+
+_KEYS = generate_vapid_keys()
+PUSH_ON = dict(VAPID_PUBLIC_KEY=_KEYS['public'], VAPID_PRIVATE_KEY=_KEYS['private'], PUSH_SYNC=True)
+SUB = {'endpoint': 'https://fcm.googleapis.com/fcm/send/abc123', 'keys': {'p256dh': 'BPk', 'auth': 'xyz'}}
+
+
+@override_settings(**PUSH_ON)
+class PushTests(BaseAPITest):
+    def subscribe(self, client=None, sub=SUB):
+        return (client or self.worker_api).post('/api/push/', sub, format='json')
+
+    def test_config_and_subscribe(self):
+        cfg = self.worker_api.get('/api/push/').json()
+        self.assertEqual((cfg['enabled'], cfg['public_key'], cfg['devices']), (True, _KEYS['public'], 0))
+        self.assertEqual(self.subscribe().status_code, 201)
+        self.assertEqual(self.subscribe().status_code, 201)  # повторно — без дублей
+        self.assertEqual(PushSubscription.objects.count(), 1)
+        self.assertEqual(self.subscribe(sub={'endpoint': 'http://x', 'keys': {}}).status_code, 400)
+        # устройство перешло к другому пользователю
+        self.subscribe(client=self.api)
+        self.assertEqual(PushSubscription.objects.get().user, self.admin)
+        self.assertEqual(self.api.delete('/api/push/', {'endpoint': SUB['endpoint']}, format='json').status_code, 204)
+        self.assertFalse(PushSubscription.objects.exists())
+
+    @mock.patch('pywebpush.webpush')
+    def test_new_task_sends_push_to_assignee(self, webpush):
+        self.subscribe()
+        with self.captureOnCommitCallbacks(execute=True):
+            self.api.post('/api/tasks/', {'title': 'Сверстать главную', 'assignee': self.worker.id}, format='json')
+        self.assertEqual(webpush.call_count, 1)
+        kw = webpush.call_args.kwargs
+        self.assertEqual(kw['subscription_info']['endpoint'], SUB['endpoint'])
+        payload = _json.loads(kw['data'])
+        self.assertEqual((payload['title'], payload['url']), ('Новая задача', '/#/tasks'))
+        self.assertIn('Сверстать главную', payload['body'])
+        self.assertIsNotNone(PushSubscription.objects.get().last_success_at)
+
+    @mock.patch('pywebpush.webpush')
+    def test_no_push_for_non_task_notifications_or_self(self, webpush):
+        self.subscribe(client=self.api)
+        with self.captureOnCommitCallbacks(execute=True):
+            self.api.post('/api/tasks/', {'title': 'Себе', 'assignee': self.admin.id}, format='json')  # сам себе
+            self.server(expiry_date=timezone.localdate() + timedelta(days=1))
+            self.api.get('/api/notifications/unread_count/')  # уведомление о сервере — без push
+        webpush.assert_not_called()
+
+    def test_dead_subscription_removed(self):
+        from pywebpush import WebPushException
+        self.subscribe()
+        gone = WebPushException('gone', response=mock.Mock(status_code=410))
+        with mock.patch('pywebpush.webpush', side_effect=gone):
+            with self.captureOnCommitCallbacks(execute=True):
+                self.api.post('/api/tasks/', {'title': 'X', 'assignee': self.worker.id}, format='json')
+        self.assertFalse(PushSubscription.objects.exists())
+
+    @mock.patch('pywebpush.webpush')
+    def test_test_push_and_reminders_command(self, webpush):
+        self.assertEqual(self.post('/api/push/test/', client=self.worker_api).status_code, 400)  # нет устройств
+        self.subscribe()
+        self.assertEqual(self.post('/api/push/test/', client=self.worker_api).status_code, 200)
+        Task.objects.create(title='Горит', assignee=self.worker, deadline=timezone.localdate())
+        webpush.reset_mock()
+        with self.captureOnCommitCallbacks(execute=True):
+            call_command('send_reminders', stdout=mock.Mock())
+        self.assertEqual(webpush.call_count, 1)
+        self.assertEqual(_json.loads(webpush.call_args.kwargs['data'])['title'], 'Дедлайн сегодня')
+
+    @override_settings(VAPID_PUBLIC_KEY='', VAPID_PRIVATE_KEY='')
+    def test_disabled_without_keys(self):
+        self.assertEqual(self.worker_api.get('/api/push/').json()['enabled'], False)
+
+
+class LongSessionTests(TestCase):
+    def test_refresh_rotates_and_lasts_90_days(self):
+        from rest_framework_simplejwt.tokens import RefreshToken
+        u = User.objects.create(username='longs', role_worker=True)
+        u.set_password('secret123')
+        u.save()
+        r = APIClient().post('/api/auth/login/', {'username': 'longs', 'password': 'secret123'}, format='json').json()
+        token = RefreshToken(r['refresh'])
+        self.assertGreaterEqual(token['exp'] - token['iat'], 89 * 24 * 3600)
+        r2 = APIClient().post('/api/auth/refresh/', {'refresh': r['refresh']}, format='json').json()
+        self.assertIn('access', r2)
+        self.assertIn('refresh', r2)  # при продлении выдаётся новый refresh — вход продлевается
+        # старый refresh тоже ещё работает: две вкладки не выбивают друг друга
+        self.assertEqual(APIClient().post('/api/auth/refresh/', {'refresh': r['refresh']}, format='json').status_code, 200)

@@ -1,5 +1,6 @@
 from datetime import date as Date, timedelta
 
+from django.conf import settings
 from django.db import transaction
 from django.db.models import ProtectedError, Q
 from django.utils import timezone
@@ -13,6 +14,7 @@ from rest_framework_simplejwt.views import TokenObtainPairView
 
 from .exceptions import validate_or_raise
 from .models import (
+    PushSubscription,
     ApiKey, Client, ClientActivity, ClientStatus,
     Bucket, Expense, ExpenseCategory, GlobalSettings, Notification, Payment,
     PaymentKind, PlanItem,
@@ -924,3 +926,52 @@ class ApiKeyViewSet(mixins.ListModelMixin, mixins.CreateModelMixin, mixins.Destr
             key.revoked_at = timezone.now()
             key.save(update_fields=['revoked_at'])
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+# --------------------------------------------------------------------------- #
+#  Push-уведомления на телефон
+# --------------------------------------------------------------------------- #
+class PushView(APIView):
+    """GET — включён ли push и публичный ключ сервера; POST — подписать это устройство;
+    DELETE — отписать устройство ({endpoint})."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from . import push
+        return Response({
+            'enabled': push.enabled(),
+            'public_key': settings.VAPID_PUBLIC_KEY if push.enabled() else None,
+            'devices': PushSubscription.objects.filter(user=request.user).count(),
+        })
+
+    def post(self, request):
+        data = request.data or {}
+        endpoint = (data.get('endpoint') or '').strip()
+        keys = data.get('keys') or {}
+        if not endpoint.startswith('https://') or not keys.get('p256dh') or not keys.get('auth'):
+            return bad_request('Неверные данные подписки.')
+        # устройство одно — если раньше на нём был другой пользователь, подписка переходит к текущему
+        PushSubscription.objects.update_or_create(endpoint=endpoint, defaults={
+            'user': request.user, 'p256dh': keys['p256dh'], 'auth': keys['auth'],
+            'user_agent': request.META.get('HTTP_USER_AGENT', '')[:300],
+        })
+        return Response({'ok': True}, status=status.HTTP_201_CREATED)
+
+    def delete(self, request):
+        endpoint = (request.data or {}).get('endpoint') or request.query_params.get('endpoint') or ''
+        PushSubscription.objects.filter(user=request.user, endpoint=endpoint).delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def push_test(request):
+    """Тестовое уведомление на все устройства текущего пользователя."""
+    from . import push
+    if not push.enabled():
+        return bad_request('Push-уведомления на сервере не настроены.')
+    if not PushSubscription.objects.filter(user=request.user).exists():
+        return bad_request('На этом аккаунте нет устройств с включёнными уведомлениями.')
+    push.send_to_user(request.user, 'IT HubPro', 'Уведомления работают — так будут приходить новые задачи.',
+                      url='/#/tasks', tag='push-test')
+    return Response({'ok': True})

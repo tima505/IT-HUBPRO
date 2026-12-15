@@ -18,6 +18,9 @@
       <button class="btn primary new-btn" @click="openNew('todo')" aria-label="Новая задача"><Icon name="plus" :size="18" /> <span class="new-txt">Задача</span></button>
     </div>
 
+    <!-- подсказка включить push: пока не включено и не скрыто -->
+    <PushToggle v-if="showPushHint" dismissible @dismiss="hidePushHint" />
+
     <!-- Итоги -->
     <div class="summary">
       <div class="sum-item"><b class="mono">{{ total }}</b><span class="muted small">всего</span></div>
@@ -93,8 +96,18 @@ import { useAuth } from '../stores/auth'
 import Icon from '../components/Icon.vue'
 import TaskCard from '../components/TaskCard.vue'
 import TaskModal from '../components/TaskModal.vue'
+import PushToggle from '../components/PushToggle.vue'
+import { pushState, refreshPushState } from '../push'
 
 const auth = useAuth()
+
+const PUSH_HINT_KEY = 'tasks.pushHintHidden'
+const pushHintHidden = ref((() => { try { return localStorage.getItem(PUSH_HINT_KEY) === '1' } catch { return false } })())
+const showPushHint = computed(() => !pushHintHidden.value && ['off', 'ios-install'].includes(pushState.value))
+function hidePushHint() {
+  pushHintHidden.value = true
+  try { localStorage.setItem(PUSH_HINT_KEY, '1') } catch { /* приватный режим */ }
+}
 
 const COLUMNS = [
   { key: 'todo', title: 'К выполнению', short: 'Сделать', color: '#94a3b8' },
@@ -235,6 +248,7 @@ function onBoardScroll() {
 }
 
 onMounted(async () => {
+  refreshPushState()
   const [a, p] = await Promise.all([api.get('/tasks/assignees/'), api.get('/projects/')])
   assignees.value = a.data
   projects.value = p.data

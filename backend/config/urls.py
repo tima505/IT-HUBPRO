@@ -6,6 +6,7 @@ from rest_framework_simplejwt.views import TokenRefreshView
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 
 from core.views import (
+    PushView, push_test,
     ApiKeyViewSet, ClientViewSet,
     PublicSiteView, PublicTaskView, DebtsView, ExpenseViewSet, FinanceView, HistoryView, MyTokenObtainPairView, NotificationViewSet, PlanViewSet, ProjectViewSet,
     ServerViewSet, SettingsView, SubTaskViewSet, TaskViewSet, UserViewSet, WorkerDashboardView, me,
@@ -28,6 +29,8 @@ urlpatterns = [
     path('api/auth/login/', MyTokenObtainPairView.as_view()),
     path('api/auth/refresh/', TokenRefreshView.as_view()),
     path('api/auth/me/', me),
+    path('api/push/', PushView.as_view()),
+    path('api/push/test/', push_test),
     path('api/finance/', FinanceView.as_view()),
     path('api/debts/', DebtsView.as_view()),
     path('api/history/', HistoryView.as_view()),

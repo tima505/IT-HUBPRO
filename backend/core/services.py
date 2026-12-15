@@ -273,11 +273,18 @@ def _testers():
     return User.with_role(User.Role.TESTER).filter(is_active=True)
 
 
+# какие уведомления дублируются push-ом на телефон: всё про задачи
+PUSH_KINDS = {Notification.Kind.TASK, Notification.Kind.CLIENT}
+
+
 def _create(recipient, kind, title, message, dedup_key):
-    Notification.objects.get_or_create(
+    _, created = Notification.objects.get_or_create(
         dedup_key=dedup_key,
         defaults=dict(recipient=recipient, kind=kind, title=title, message=message),
     )
+    if created and kind in PUSH_KINDS:
+        from .push import send_to_user
+        send_to_user(recipient, title, message, url='/#/tasks', tag=dedup_key)
 
 
 def notify_review(comment, recipients, title, message):

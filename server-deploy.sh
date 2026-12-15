@@ -77,6 +77,14 @@ else
   echo ".env уже существует — оставляю как есть."
 fi
 
+# Ключи сервера для push-уведомлений на телефон: создаются один раз и дальше не меняются
+# (новые ключи отключили бы все уже включённые на телефонах уведомления).
+if ! grep -q '^VAPID_PRIVATE_KEY=' "$APP_DIR/.env"; then
+  python manage.py vapid_keys >> "$APP_DIR/.env"
+  grep -q '^VAPID_SUBJECT=' "$APP_DIR/.env" || echo "VAPID_SUBJECT=mailto:$CERT_EMAIL" >> "$APP_DIR/.env"
+  echo ">>> Созданы ключи для push-уведомлений (в .env)"
+fi
+
 set -a; . "$APP_DIR/.env"; set +a
 
 # Копия базы ПЕРЕД миграциями. Хранятся 10 последних: $APP_DIR/backups/
@@ -118,6 +126,33 @@ UNIT
 systemctl daemon-reload
 systemctl enable "$SERVICE" >/dev/null 2>&1 || true
 systemctl restart "$SERVICE"
+
+# Напоминания раз в час: дедлайны задач, контакты с клиентами, сроки серверов — с push на телефон.
+# Отдельные юниты со своим именем: соседние сайты и их таймеры не затрагиваются.
+cat > "/etc/systemd/system/$SERVICE-reminders.service" <<UNIT
+[Unit]
+Description=IT HubPro — напоминания и push-уведомления
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=$APP_DIR/backend
+EnvironmentFile=$APP_DIR/.env
+ExecStart=$APP_DIR/backend/.venv/bin/python manage.py send_reminders
+UNIT
+cat > "/etc/systemd/system/$SERVICE-reminders.timer" <<UNIT
+[Unit]
+Description=IT HubPro — напоминания каждый час
+
+[Timer]
+OnCalendar=*-*-* 08..21:00:00 Asia/Almaty
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now "$SERVICE-reminders.timer" >/dev/null 2>&1 || true
 
 echo "=== [server] 4/4 nginx (отдельный сайт) + SSL ==="
 # Миграция со старого имени it_hubpro → zz-it_hubpro (удаляется только НАШ файл).

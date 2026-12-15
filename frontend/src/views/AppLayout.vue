@@ -68,6 +68,7 @@
                   <b>Уведомления</b>
                   <button v-if="notifications.length" class="btn ghost sm" @click="markAll">Прочитать все</button>
                 </div>
+                <PushToggle compact class="bell-push" />
                 <div v-if="!notifications.length" class="empty small">
                   <div class="empty-ico"><Icon name="bell" :size="22" /></div>
                   Пока нет уведомлений
@@ -131,6 +132,7 @@
                 <span>{{ item.label }}</span>
               </router-link>
             </div>
+            <PushToggle />
             <div class="sheet-actions">
               <button class="btn block" @click="toggleTheme">
                 <Icon :name="theme === 'dark' ? 'sun' : 'moon'" :size="18" />
@@ -172,6 +174,8 @@ import { canInstall, installApp, iosHint } from '../pwa'
 import Icon from '../components/Icon.vue'
 import Modal from '../components/Modal.vue'
 import ProfileModal from '../components/ProfileModal.vue'
+import PushToggle from '../components/PushToggle.vue'
+import { disablePush, pushState } from '../push'
 
 const auth = useAuth()
 const router = useRouter()
@@ -297,8 +301,10 @@ async function markAll() {
   refreshCounts()
 }
 
-function logout() {
+async function logout() {
   moreOpen.value = false
+  // уведомления этого аккаунта на этом устройстве больше не нужны (за ним может сесть другой человек)
+  if (pushState.value === 'on') await disablePush().catch(() => {})
   auth.logout()
   router.push('/login')
 }
@@ -368,6 +374,7 @@ onUnmounted(() => clearInterval(timer))
 .dot { position: absolute; top: -6px; right: -6px; background: var(--c-red); color: #fff; font-size: 11px; font-weight: 700;
   min-width: 20px; height: 20px; border-radius: 999px; display: grid; place-items: center; padding: 0 5px; border: 2px solid var(--panel-solid); }
 .bell-panel { position: absolute; right: 0; top: 54px; width: 380px; z-index: 40; max-height: 480px; overflow-y: auto; box-shadow: var(--shadow); background: var(--panel-solid); }
+.bell-push { margin-bottom: 10px; }
 .bell-catch { position: fixed; inset: 0; z-index: 25; }
 .notif-list { display: flex; flex-direction: column; gap: 6px; }
 .notif { display: flex; gap: 12px; padding: 12px; border-radius: 12px; cursor: pointer; transition: background .2s; }
