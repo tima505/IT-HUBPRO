@@ -32,6 +32,7 @@ INSTALLED_APPS = [
     'django.contrib.staticfiles',
     # 3rd party
     'rest_framework',
+    'drf_spectacular',
     'corsheaders',
     # local
     'core',
@@ -102,8 +103,11 @@ if not DEBUG:
 
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': (
+        # API-ключ (ИИ, интеграции) проверяется первым; токены сотрудников — следующим
+        'core.authentication.ApiKeyAuthentication',
         'rest_framework_simplejwt.authentication.JWTAuthentication',
     ),
+    'DEFAULT_SCHEMA_CLASS': 'drf_spectacular.openapi.AutoSchema',
     'DEFAULT_PERMISSION_CLASSES': (
         'rest_framework.permissions.IsAuthenticated',
     ),
@@ -128,3 +132,22 @@ CORS_ALLOW_CREDENTIALS = True
 # Валюта интерфейса — тенге
 CURRENCY_CODE = 'KZT'
 CURRENCY_SYMBOL = '₸'
+
+# --- Описание API (OpenAPI) — для ИИ-ассистентов и интеграций: /api/schema/, /api/docs/ ---
+SPECTACULAR_SETTINGS = {
+    'TITLE': 'IT HubPro API',
+    'DESCRIPTION': (
+        'API системы IT HubPro: задачи и подзадачи сотрудников, клиенты (CRM), проекты, оплаты, '
+        'пользователи, планы, расходы.\n\n'
+        '**Авторизация:** заголовок `Authorization: Bearer <API-ключ>` (ключ начинается с `ihp_`). '
+        'Ключ создаётся в разделе «Настройки → API-ключи для ИИ» и действует от имени создавшего его админа.\n\n'
+        'Даты — `ГГГГ-ММ-ДД`, суммы — в тенге. Ошибки приходят в поле `detail` на русском.'
+    ),
+    'VERSION': '1.0.0',
+    'SERVE_INCLUDE_SCHEMA': False,
+    'SERVE_PERMISSIONS': ['rest_framework.permissions.AllowAny'],
+    'SERVERS': [{'url': os.environ.get('API_PUBLIC_URL', 'https://ithubpro.inbrain.kz'), 'description': 'IT HubPro'}],
+    'COMPONENT_SPLIT_REQUEST': True,
+    'PREPROCESSING_HOOKS': ['core.schema.drop_put'],
+    'SCHEMA_PATH_PREFIX': r'/api/',
+}

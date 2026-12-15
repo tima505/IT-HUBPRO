@@ -1103,3 +1103,194 @@ class PublicSiteTests(TestCase):
         self.assertNotIn('client_name', t)
         self.assertEqual(self.anon.get('/api/public/tasks/', {'project': self.private.id}).data, [])
         self.assertEqual(len(self.anon.get('/api/public/tasks/', {'project': self.p.id}).data), 1)
+
+
+# --------------------------------------------------------------------------- #
+#  CRM и API-ключи для ИИ
+# --------------------------------------------------------------------------- #
+from .models import ApiKey, Client, ClientActivity
+
+
+class CrmTests(BaseAPITest):
+    def new_client(self, **kw):
+        data = {'name': 'ТОО Альфа', 'phone': '+7 701 000 00 01', 'source': 'site'}
+        data.update(kw)
+        return self.api.post('/api/clients/', data, format='json')
+
+    def test_create_and_history(self):
+        r = self.new_client(budget=500000, responsible=self.admin.id)
+        self.assertEqual(r.status_code, 201, r.json())
+        self.assertEqual((r.json()['status'], r.json()['source_display']), ('new', 'Сайт'))
+        cid = r.json()['id']
+        r = self.api.patch(f'/api/clients/{cid}/', {'status': 'proposal'}, format='json')
+        self.assertEqual(r.json()['status_display'], 'Отправлено КП')
+        detail = self.api.get(f'/api/clients/{cid}/').json()
+        self.assertEqual([a['kind'] for a in detail['activities']], ['status', 'created'])
+        self.assertEqual((detail['activities'][0]['old_status'], detail['activities'][0]['new_status']), ('new', 'proposal'))
+
+    def test_lost_requires_reason(self):
+        cid = self.new_client().json()['id']
+        self.assertEqual(self.api.patch(f'/api/clients/{cid}/', {'status': 'lost'}, format='json').status_code, 400)
+        r = self.api.patch(f'/api/clients/{cid}/', {'status': 'lost', 'lost_reason': 'Дорого'}, format='json')
+        self.assertEqual(r.status_code, 200)
+        r = self.post('/api/clients/move/', {'status': 'lost', 'ids': [self.new_client(name='Б').json()['id']]})
+        self.assertEqual(r.status_code, 400)
+
+    def test_move_between_columns(self):
+        a = self.new_client(name='А').json()['id']
+        b = self.new_client(name='Б').json()['id']
+        r = self.post('/api/clients/move/', {'status': 'meeting', 'ids': [b, a]})
+        self.assertEqual(r.status_code, 200, r.json())
+        self.assertEqual({c.id: (c.status, c.position) for c in Client.objects.all()}, {b: ('meeting', 0), a: ('meeting', 1)})
+        self.assertEqual(ClientActivity.objects.filter(kind='status').count(), 2)
+
+    def test_notes_and_next_contact(self):
+        cid = self.new_client().json()['id']
+        nxt = (timezone.localdate() + timedelta(days=3)).isoformat()
+        r = self.post(f'/api/clients/{cid}/notes/', {'kind': 'call', 'text': 'Обсудили сроки', 'next_contact': nxt})
+        self.assertEqual(r.status_code, 201, r.json())
+        self.assertEqual((r.json()['next_contact'], r.json()['activities'][0]['text']), (nxt, 'Обсудили сроки'))
+        self.assertEqual(self.post(f'/api/clients/{cid}/notes/', {'text': '  '}).status_code, 400)
+        self.assertEqual(self.post(f'/api/clients/{cid}/notes/', {'kind': 'status', 'text': 'x'}).status_code, 400)
+
+    def test_filters_stats_and_access(self):
+        self.new_client(name='Альфа')
+        self.new_client(name='Бета', status='won')
+        self.assertEqual(len(self.api.get('/api/clients/?status=won').json()), 1)
+        self.assertEqual([c['name'] for c in self.api.get('/api/clients/?q=альф').json()], ['Альфа'])
+        stats = self.api.get('/api/clients/stats/').json()
+        self.assertEqual((stats['total'], stats['conversion']), (2, 100))
+        self.assertEqual(self.worker_api.get('/api/clients/').status_code, 403)
+
+    def test_contact_reminder_for_responsible(self):
+        self.new_client(responsible=self.admin.id, next_contact=timezone.localdate().isoformat())
+        self.api.get('/api/notifications/unread_count/')
+        self.assertTrue(Notification.objects.filter(recipient=self.admin, kind='crm').exists())
+
+    def test_project_links_to_client(self):
+        # проект с новым клиентом — карточка создаётся сама, со статусом «договор»
+        r = self.api.post('/api/projects/', {'name': 'Сайт', 'worker': self.worker.id, 'price': 100000,
+                                             'client_name': 'ТОО Гамма', 'client_phone': '+7 777',
+                                             'start_date': '2026-03-01', 'deadline_date': '2026-04-01'}, format='json')
+        self.assertEqual(r.status_code, 201, r.json())
+        client = Client.objects.get(name='ТОО Гамма')
+        self.assertEqual((r.json()['client'], client.status), (client.id, 'won'))
+        # второй проект того же клиента — та же карточка
+        r = self.api.post('/api/projects/', {'name': 'Бот', 'worker': self.worker.id, 'price': 50000,
+                                             'client_name': 'тоо гамма', 'client_phone': '+7 777',
+                                             'start_date': '2026-03-01', 'deadline_date': '2026-04-01'}, format='json')
+        self.assertEqual(r.json()['client'], client.id)
+        self.assertEqual(self.api.get(f'/api/clients/{client.id}/').json()['projects_count'], 2)
+        # выбор карточки из CRM подставляет имя и телефон
+        other = Client.objects.create(name='ИП Дельта', phone='+7 700')
+        r = self.api.patch(f'/api/projects/{self.p.id}/', {'client': other.id}, format='json')
+        self.assertEqual((r.json()['client_name'], r.json()['client_phone']), ('ИП Дельта', '+7 700'))
+
+
+class ApiKeyTests(BaseAPITest):
+    def issue(self, **kw):
+        return self.api.post('/api/api-keys/', {'name': 'ChatGPT', **kw}, format='json')
+
+    def test_key_gives_access_as_owner(self):
+        r = self.issue()
+        self.assertEqual(r.status_code, 201, r.json())
+        raw = r.json()['key']
+        self.assertTrue(raw.startswith('ihp_'))
+        self.assertNotIn('key', self.api.get('/api/api-keys/').json()[0])  # повторно ключ не показывается
+        ai = APIClient()
+        ai.credentials(HTTP_AUTHORIZATION=f'Bearer {raw}')
+        # ИИ ставит задачу сотруднику, меняет и удаляет её
+        t = ai.post('/api/tasks/', {'title': 'Сделать лендинг', 'assignee': self.worker.id, 'priority': 'high'}, format='json')
+        self.assertEqual(t.status_code, 201, t.json())
+        self.assertEqual(t.json()['created_by'], self.admin.id)
+        self.assertEqual(Notification.objects.filter(recipient=self.worker, title='Новая задача').count(), 1)
+        self.assertEqual(ai.patch(f"/api/tasks/{t.json()['id']}/", {'status': 'in_progress'}, format='json').status_code, 200)
+        self.assertEqual(ai.delete(f"/api/tasks/{t.json()['id']}/").status_code, 204)
+        # и клиента в CRM
+        self.assertEqual(ai.post('/api/clients/', {'name': 'Лид от ИИ'}, format='json').status_code, 201)
+        # заголовок X-API-Key тоже работает
+        ai2 = APIClient()
+        ai2.credentials(HTTP_X_API_KEY=raw)
+        self.assertEqual(ai2.get('/api/users/').status_code, 200)
+        self.assertIsNotNone(ApiKey.objects.get().last_used_at)
+
+    def test_read_only_key(self):
+        raw = self.issue(read_only=True).json()['key']
+        ai = APIClient()
+        ai.credentials(HTTP_AUTHORIZATION=f'Bearer {raw}')
+        self.assertEqual(ai.get('/api/tasks/').status_code, 200)
+        self.assertEqual(ai.post('/api/tasks/', {'title': 'x', 'assignee': self.worker.id}, format='json').status_code, 403)
+
+    def test_revoked_and_wrong_keys(self):
+        r = self.issue()
+        raw, kid = r.json()['key'], r.json()['id']
+        self.assertEqual(self.api.delete(f'/api/api-keys/{kid}/').status_code, 204)
+        ai = APIClient()
+        ai.credentials(HTTP_AUTHORIZATION=f'Bearer {raw}')
+        self.assertEqual(ai.get('/api/tasks/').status_code, 401)
+        ai.credentials(HTTP_AUTHORIZATION='Bearer ihp_wrong_key')
+        self.assertEqual(ai.get('/api/tasks/').status_code, 401)
+        self.assertFalse(self.api.get('/api/api-keys/').json()[0]['active'])
+
+    def test_key_rules(self):
+        self.assertEqual(self.worker_api.post('/api/api-keys/', {'name': 'x'}, format='json').status_code, 403)
+        raw = self.issue().json()['key']
+        ai = APIClient()
+        ai.credentials(HTTP_AUTHORIZATION=f'Bearer {raw}')
+        self.assertEqual(ai.post('/api/api-keys/', {'name': 'ещё'}, format='json').status_code, 403)  # ключ не плодит ключи
+        self.assertEqual(self.issue(name=' ').status_code, 400)
+        # обычный вход сотрудников по-прежнему работает
+        self.assertEqual(self.worker_api.get('/api/tasks/').status_code, 200)
+
+    def test_schemas_are_public(self):
+        anon = APIClient()
+        full = anon.get('/api/schema/?format=json')
+        ai = anon.get('/api/schema/ai/?format=json')
+        self.assertEqual((full.status_code, ai.status_code), (200, 200))
+        self.assertIn('/api/clients/', full.json()['paths'])
+        paths = ai.json()['paths']
+        self.assertIn('/api/tasks/', paths)
+        self.assertNotIn('/api/finance/', paths)
+        self.assertNotIn('put', paths['/api/tasks/{id}/'])
+        self.assertEqual(anon.get('/api/docs/').status_code, 200)
+
+
+class TaskChangeNotificationTests(BaseAPITest):
+    def notes(self, user):
+        return list(Notification.objects.filter(recipient=user, kind='task').order_by('id').values_list('title', 'message'))
+
+    def test_admin_edit_notifies_assignee_with_details(self):
+        tid = self.api.post('/api/tasks/', {'title': 'Лендинг', 'assignee': self.worker.id, 'deadline': '2026-12-31'},
+                            format='json').json()['id']
+        self.api.patch(f'/api/tasks/{tid}/', {'deadline': '2027-01-05', 'priority': 'high'}, format='json')
+        title, msg = self.notes(self.worker)[-1]
+        self.assertEqual(title, 'Задача изменена')
+        self.assertIn('срок 31.12 → 05.01', msg)
+        self.assertIn('приоритет: высокий', msg)
+        # без изменений — без уведомления
+        before = len(self.notes(self.worker))
+        self.api.patch(f'/api/tasks/{tid}/', {'priority': 'high'}, format='json')
+        self.assertEqual(len(self.notes(self.worker)), before)
+
+    def test_worker_progress_notifies_creator_not_self(self):
+        tid = self.api.post('/api/tasks/', {'title': 'Лендинг', 'assignee': self.worker.id}, format='json').json()['id']
+        worker_before = len(self.notes(self.worker))
+        self.post('/api/tasks/reorder/', {'status': 'done', 'ids': [tid]}, client=self.worker_api)
+        self.assertEqual(len(self.notes(self.worker)), worker_before)
+        title, msg = self.notes(self.admin)[-1]
+        self.assertEqual(title, 'Задача изменена')
+        self.assertIn('«Готово»', msg)
+
+    def test_reassign_and_delete(self):
+        other = User.objects.create(username='o2', role_worker=True)
+        tid = self.api.post('/api/tasks/', {'title': 'Бот', 'assignee': self.worker.id}, format='json').json()['id']
+        self.api.patch(f'/api/tasks/{tid}/', {'assignee': other.id}, format='json')
+        self.assertEqual(self.notes(other)[-1][0], 'Новая задача')
+        self.api.delete(f'/api/tasks/{tid}/')
+        self.assertEqual(self.notes(other)[-1][0], 'Задача удалена')
+
+    def test_repeated_edits_each_notify(self):
+        tid = self.api.post('/api/tasks/', {'title': 'А', 'assignee': self.worker.id}, format='json').json()['id']
+        for t in ('Б', 'В', 'Г'):
+            self.api.patch(f'/api/tasks/{tid}/', {'title': t}, format='json')
+        self.assertEqual(sum(1 for n in self.notes(self.worker) if n[0] == 'Задача изменена'), 3)

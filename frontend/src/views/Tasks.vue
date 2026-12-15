@@ -56,6 +56,8 @@
           :delay="180"
           :delay-on-touch-only="true"
           :touch-start-threshold="6"
+          @start="dragging = true"
+          @end="dragging = false"
           @change="(e) => onChange(c.key, e)"
         >
           <template #item="{ element }">
@@ -84,7 +86,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, watch, onMounted } from 'vue'
+import { ref, reactive, computed, watch, onMounted, onUnmounted } from 'vue'
 import draggable from 'vuedraggable'
 import api from '../api'
 import { useAuth } from '../stores/auth'
@@ -121,15 +123,45 @@ const defaults = ref({})
 const total = computed(() => COLUMNS.reduce((n, c) => n + board[c.key].length, 0))
 const overdue = computed(() => COLUMNS.reduce((n, c) => n + board[c.key].filter(t => t.deadline_state === 'overdue').length, 0))
 
-async function load() {
+let loadSeq = 0
+let lastSignature = ''
+// отпечаток доски: если ничего не поменялось, карточки не перерисовываем
+const signature = (tasks) => tasks.map(t => `${t.id}:${t.status}:${t.position}:${t.updated_at}`).join('|')
+
+async function load({ silent = false } = {}) {
+  const seq = ++loadSeq
   const params = {}
   if (filters.assignee) params.assignee = filters.assignee
   if (filters.project) params.project = filters.project
   if (filters.q.trim()) params.q = filters.q.trim()
   const { data } = await api.get('/tasks/', { params })
+  // пока шёл запрос, пользователь мог перетащить карточку или сменить фильтр — этот ответ уже устарел
+  if (seq !== loadSeq || (silent && !canRefresh())) return
+  const sig = signature(data)
+  if (silent && sig === lastSignature) return
+  lastSignature = sig
   for (const c of COLUMNS) board[c.key] = data.filter(t => t.status === c.key)
   loading.value = false
 }
+
+// ---- автообновление: новые задачи от других людей появляются без перезагрузки страницы ----
+const REFRESH_MS = 15000
+const dragging = ref(false)
+let saving = 0  // сколько перестановок сейчас сохраняется
+const canRefresh = () => !document.hidden && !dragging.value && !saving && !modal.value
+function refresh() { if (canRefresh()) load({ silent: true }).catch(() => {}) }
+let refreshTimer = null
+function onVisible() { if (!document.hidden) refresh() }
+onMounted(() => {
+  refreshTimer = setInterval(refresh, REFRESH_MS)
+  document.addEventListener('visibilitychange', onVisible)
+  window.addEventListener('focus', refresh)
+})
+onUnmounted(() => {
+  clearInterval(refreshTimer)
+  document.removeEventListener('visibilitychange', onVisible)
+  window.removeEventListener('focus', refresh)
+})
 
 let searchTimer = null
 watch(() => [filters.assignee, filters.project], load)
@@ -144,12 +176,16 @@ async function onChange(colKey, e) {
     t.status = colKey
     t.status_display = COLUMNS.find(c => c.key === colKey).title
   }
+  saving++
+  loadSeq++  // ответ уже начатого фонового обновления не должен затереть перестановку
   try {
     const { data } = await api.post('/tasks/reorder/', { status: colKey, ids })
     const fresh = Object.fromEntries(data.map(t => [t.id, t]))
     board[colKey] = board[colKey].map(t => fresh[t.id] || t)
   } catch {
     await load()  // вернуть доску к состоянию сервера
+  } finally {
+    saving--
   }
 }
 

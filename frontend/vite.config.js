@@ -55,7 +55,8 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      '/api': 'http://127.0.0.1:8000',
+      // бэкенд по умолчанию на :8000; другой порт — API_TARGET=http://127.0.0.1:8001 npm run dev
+      '/api': process.env.API_TARGET || 'http://127.0.0.1:8000',
     },
   },
 })

@@ -13,6 +13,7 @@ from rest_framework_simplejwt.views import TokenObtainPairView
 
 from .exceptions import validate_or_raise
 from .models import (
+    ApiKey, Client, ClientActivity, ClientStatus,
     Bucket, Expense, ExpenseCategory, GlobalSettings, Notification, Payment,
     PaymentKind, PlanItem,
     PlanPeriod, Project,
@@ -20,6 +21,7 @@ from .models import (
     ServerStatus, SubTask, Task, TaskStatus, User, WorkerPayout, term_end, week_start,
 )
 from .serializers import (
+    ApiKeySerializer, ClientActivitySerializer, ClientDetailSerializer, ClientSerializer, record_status_change,
     AddPaymentSerializer, CarryOverSerializer, PublicProjectSerializer, PublicTaskListSerializer, PublicTaskSerializer,
     PublicWorkerSerializer, public_projects, public_workers, ExpenseSerializer, FinishSerializer, PlanItemSerializer, GlobalSettingsSerializer, MonthlyPaymentSerializer,
     MyTokenObtainPairSerializer, NotificationSerializer, ProfileSerializer, ProjectCreateSerializer,
@@ -29,7 +31,8 @@ from .serializers import (
 )
 from .services import (
     _admins, _testers, activity_log, debts_summary, expense_report, finance_breakdown, finance_summary, fund_balances,
-    generate_notifications, generate_task_notifications, notify_client_task, notify_review, notify_task_assigned,
+    generate_crm_notifications, generate_notifications, generate_task_notifications, notify_client_task, notify_review, notify_task_assigned,
+    notify_task_changed, notify_task_deleted, describe_task_changes, task_snapshot,
     plan_stats, refresh_server_statuses, task_report, team_plans, worker_earnings,
 )
 
@@ -451,6 +454,7 @@ def _refresh_notifications(user):
     if user.is_admin:
         generate_notifications()
     generate_task_notifications(user)
+    generate_crm_notifications(user)
 
 
 class NotificationViewSet(viewsets.ReadOnlyModelViewSet):
@@ -516,16 +520,19 @@ class TaskViewSet(viewsets.ModelViewSet):
         notify_task_assigned(task, self.request.user)
 
     def perform_update(self, serializer):
-        old_assignee = serializer.instance.assignee_id
+        before = task_snapshot(serializer.instance)
         task = serializer.save()
-        if task.assignee_id != old_assignee:
-            notify_task_assigned(task, self.request.user)
+        if task.assignee_id != before['assignee_id']:
+            notify_task_assigned(task, self.request.user)  # новому исполнителю — как о новой задаче
+        else:
+            notify_task_changed(task, self.request.user, describe_task_changes(before, task))
 
     def destroy(self, request, *args, **kwargs):
         task = self.get_object()
         if not request.user.is_admin and task.created_by_id != request.user.id:
             return Response({'detail': 'Удалить задачу, поставленную администратором, может только он.'},
                             status=status.HTTP_403_FORBIDDEN)
+        notify_task_deleted(task, request.user)
         return super().destroy(request, *args, **kwargs)
 
     @action(detail=False, methods=['get'])
@@ -551,8 +558,11 @@ class TaskViewSet(viewsets.ModelViewSet):
             for position, task_id in enumerate(ids):
                 task = tasks[task_id]
                 if task.status != new_status or task.position != position:
+                    moved = task.status != new_status
                     task.status, task.position = new_status, position
                     task.save(update_fields=['status', 'position', 'completed_at', 'updated_at'])
+                    if moved:  # перетащили в другую колонку — сообщаем о новом статусе
+                        notify_task_changed(task, request.user, [f'статус: «{task.get_status_display()}»'])
         return Response(TaskSerializer(self.get_queryset().filter(id__in=ids), many=True,
                                        context=self.get_serializer_context()).data)
 
@@ -772,3 +782,145 @@ class PublicTaskView(APIView):
         task = serializer.save()
         notify_client_task(task)
         return Response({'id': task.id}, status=status.HTTP_201_CREATED)
+
+
+# --------------------------------------------------------------------------- #
+#  CRM: клиенты и воронка
+# --------------------------------------------------------------------------- #
+class ClientViewSet(viewsets.ModelViewSet):
+    """Клиенты (CRM), только админ.
+
+    Список: ?status=new|contacted|meeting|proposal|won|lost, ?responsible=<id>|me, ?q=<поиск по имени,
+    телефону, e-mail, контакту>, ?source=. Карточка (GET /clients/{id}/) — с историей и проектами.
+    """
+    permission_classes = [IsAdmin]
+
+    def get_serializer_class(self):
+        return ClientDetailSerializer if self.action == 'retrieve' else ClientSerializer
+
+    def get_queryset(self):
+        qs = Client.objects.select_related('responsible').prefetch_related('projects__payments')
+        if self.action == 'retrieve':
+            qs = qs.prefetch_related('activities__author')
+        p = self.request.query_params
+        if p.get('status') in ClientStatus.values:
+            qs = qs.filter(status=p['status'])
+        if p.get('responsible') == 'me':
+            qs = qs.filter(responsible=self.request.user)
+        elif (p.get('responsible') or '').isdigit():
+            qs = qs.filter(responsible_id=p['responsible'])
+        if p.get('source'):
+            qs = qs.filter(source=p['source'])
+        if p.get('q'):
+            # поиск в Python: SQLite не ищет кириллицу без учёта регистра
+            q = p['q'].strip().casefold()
+            fields = ('name', 'phone', 'email', 'contact_person', 'messenger', 'note')
+            ids = [c.id for c in Client.objects.only(*fields)
+                   if any(q in (getattr(c, f) or '').casefold() for f in fields)]
+            qs = qs.filter(id__in=ids)
+        return qs
+
+    # удаление клиента: его проекты остаются (с именем и телефоном), просто отвязываются от карточки
+
+    @action(detail=False, methods=['post'])
+    def move(self, request):
+        """Перетаскивание по воронке: {status, ids:[...]} — новый порядок колонки целиком."""
+        new_status = request.data.get('status')
+        ids = request.data.get('ids')
+        if new_status not in ClientStatus.values:
+            return bad_request('Неизвестный статус.')
+        if not isinstance(ids, list) or not all(isinstance(i, int) for i in ids):
+            return bad_request('Передайте список клиентов.')
+        clients = {c.id: c for c in Client.objects.filter(id__in=ids)}
+        if len(clients) != len(set(ids)):
+            return bad_request('Часть клиентов не найдена.')
+        moved_to_lost = [c for c in clients.values() if c.status != new_status and new_status == ClientStatus.LOST]
+        if moved_to_lost and any(not c.lost_reason.strip() for c in moved_to_lost):
+            return bad_request('Для статуса «Отказ» укажите причину — откройте карточку клиента.')
+        now = timezone.now()
+        with transaction.atomic():
+            for position, cid in enumerate(ids):
+                c = clients[cid]
+                old = c.status
+                if old != new_status:
+                    c.status, c.status_changed_at = new_status, now
+                    record_status_change(c, old, new_status, request.user)
+                c.position = position
+                c.save(update_fields=['status', 'status_changed_at', 'position', 'updated_at'])
+        qs = self.get_queryset().filter(id__in=ids)
+        return Response(ClientSerializer(qs, many=True, context=self.get_serializer_context()).data)
+
+    @action(detail=True, methods=['post'])
+    def notes(self, request, pk=None):
+        """Запись в историю клиента: {kind: note|call|meeting, text, next_contact?}."""
+        client = self.get_object()
+        ser = ClientActivitySerializer(data=request.data)
+        validate_or_raise(ser)
+        ser.save(client=client, author=request.user)
+        next_contact = request.data.get('next_contact')
+        if next_contact is not None:
+            client.next_contact = _date_param(next_contact)
+            client.save(update_fields=['next_contact', 'updated_at'])
+        client = self.get_queryset().prefetch_related('activities__author').get(pk=client.pk)
+        return Response(ClientDetailSerializer(client, context=self.get_serializer_context()).data,
+                        status=status.HTTP_201_CREATED)
+
+    @action(detail=False, methods=['get'])
+    def stats(self, request):
+        """Воронка: сколько клиентов в каждом статусе, сумма бюджетов, конверсия в договор."""
+        rows = {s: {'status': s, 'label': l, 'count': 0, 'budget': 0} for s, l in ClientStatus.choices}
+        for c in Client.objects.only('status', 'budget'):
+            rows[c.status]['count'] += 1
+            rows[c.status]['budget'] += float(c.budget or 0)
+        won, lost = rows[ClientStatus.WON]['count'], rows[ClientStatus.LOST]['count']
+        closed = won + lost
+        return Response({
+            'by_status': list(rows.values()),
+            'total': sum(r['count'] for r in rows.values()),
+            'conversion': round(won * 100 / closed) if closed else None,
+            'to_contact_today': Client.objects.filter(next_contact__lte=timezone.localdate())
+                                .exclude(status__in=[ClientStatus.WON, ClientStatus.LOST]).count(),
+        })
+
+    @action(detail=False, methods=['get'])
+    def choices(self, request):
+        """Справочники для формы: статусы и источники."""
+        from .models import ClientSource
+        return Response({
+            'statuses': [{'value': v, 'label': l} for v, l in ClientStatus.choices],
+            'sources': [{'value': v, 'label': l} for v, l in ClientSource.choices],
+        })
+
+
+# --------------------------------------------------------------------------- #
+#  API-ключи для ИИ и интеграций
+# --------------------------------------------------------------------------- #
+class ApiKeyViewSet(mixins.ListModelMixin, mixins.CreateModelMixin, mixins.DestroyModelMixin,
+                    viewsets.GenericViewSet):
+    """Свои API-ключи (только админ). Создание возвращает ключ один раз — в поле `key`.
+
+    DELETE отзывает ключ: он перестаёт работать сразу, запись остаётся в списке для истории.
+    """
+    serializer_class = ApiKeySerializer
+    permission_classes = [IsAdmin]
+
+    def get_queryset(self):
+        return ApiKey.objects.filter(user=self.request.user).select_related('user')
+
+    def create(self, request, *args, **kwargs):
+        if isinstance(request.auth, ApiKey):
+            return Response({'detail': 'Новые ключи создаются только из приложения, не по API-ключу.'},
+                            status=status.HTTP_403_FORBIDDEN)
+        ser = self.get_serializer(data=request.data)
+        validate_or_raise(ser)
+        obj, raw = ApiKey.issue(request.user, ser.validated_data['name'], ser.validated_data.get('read_only', False))
+        data = ApiKeySerializer(obj).data
+        data['key'] = raw  # показывается один раз
+        return Response(data, status=status.HTTP_201_CREATED)
+
+    def destroy(self, request, *args, **kwargs):
+        key = self.get_object()
+        if key.revoked_at is None:
+            key.revoked_at = timezone.now()
+            key.save(update_fields=['revoked_at'])
+        return Response(status=status.HTTP_204_NO_CONTENT)

@@ -172,7 +172,9 @@ class Project(models.Model):
         'Проверка', max_length=10, choices=ReviewStatus.choices, default=ReviewStatus.NONE)
     description = models.TextField('Описание', blank=True)
 
-    # Клиент
+    # Клиент: карточка в CRM; имя и телефон дублируются в проекте для истории и простых отчётов
+    client = models.ForeignKey('Client', on_delete=models.SET_NULL, null=True, blank=True,
+                               related_name='projects', verbose_name='Клиент (CRM)')
     client_name = models.CharField('Клиент', max_length=150, blank=True)
     client_phone = models.CharField('Телефон клиента', max_length=30, blank=True)
 
@@ -424,6 +426,7 @@ class Notification(models.Model):
     class Kind(models.TextChoices):
         SERVER = 'server', 'Сервер'
         PROJECT = 'project', 'Проект'
+        CRM = 'crm', 'Клиент (CRM)'
         REVIEW = 'review', 'Проверка'
         TASK = 'task', 'Задача'
         CLIENT = 'client', 'Задача от заказчика'
@@ -612,3 +615,115 @@ class Expense(models.Model):
 
     def __str__(self):
         return f'{self.title} — {self.amount}'
+
+
+# --------------------------------------------------------------------------- #
+#  CRM: клиенты и воронка
+# --------------------------------------------------------------------------- #
+class ClientStatus(models.TextChoices):
+    NEW = 'new', 'Новый'
+    CONTACTED = 'contacted', 'Связались'
+    MEETING = 'meeting', 'Переговоры'
+    PROPOSAL = 'proposal', 'Отправлено КП'
+    WON = 'won', 'Клиент (договор)'
+    LOST = 'lost', 'Отказ'
+
+
+class ClientSource(models.TextChoices):
+    SITE = 'site', 'Сайт'
+    REFERRAL = 'referral', 'Рекомендация'
+    INSTAGRAM = 'instagram', 'Instagram'
+    TELEGRAM = 'telegram', 'Telegram / WhatsApp'
+    CALL = 'call', 'Звонок'
+    OTHER = 'other', 'Другое'
+
+
+class Client(models.Model):
+    """Клиент (лид) в CRM: путь от первого контакта до договора или отказа."""
+    name = models.CharField('Клиент / компания', max_length=200)
+    contact_person = models.CharField('Контактное лицо', max_length=150, blank=True)
+    phone = models.CharField('Телефон', max_length=30, blank=True)
+    email = models.EmailField('E-mail', blank=True)
+    messenger = models.CharField('Мессенджер', max_length=100, blank=True)
+    source = models.CharField('Откуда пришёл', max_length=12, choices=ClientSource.choices,
+                              default=ClientSource.OTHER)
+    status = models.CharField('Статус', max_length=12, choices=ClientStatus.choices, default=ClientStatus.NEW)
+    responsible = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True,
+                                    related_name='clients', verbose_name='Ответственный')
+    budget = models.DecimalField('Ожидаемый бюджет', max_digits=14, decimal_places=2, null=True, blank=True)
+    next_contact = models.DateField('Следующий контакт', null=True, blank=True)
+    lost_reason = models.CharField('Причина отказа', max_length=255, blank=True)
+    note = models.TextField('Заметка', blank=True)
+    position = models.PositiveIntegerField(default=0)  # порядок внутри колонки воронки
+    created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    status_changed_at = models.DateTimeField('Статус изменён', default=timezone.now)
+
+    class Meta:
+        ordering = ['position', '-created_at']
+        indexes = [models.Index(fields=['status', 'position'])]
+
+    def __str__(self):
+        return self.name
+
+
+class ClientActivity(models.Model):
+    """Запись в истории клиента: заметка, звонок или смена статуса."""
+    class Kind(models.TextChoices):
+        NOTE = 'note', 'Заметка'
+        CALL = 'call', 'Звонок'
+        MEETING = 'meeting', 'Встреча'
+        STATUS = 'status', 'Смена статуса'
+        CREATED = 'created', 'Создан'
+
+    client = models.ForeignKey(Client, on_delete=models.CASCADE, related_name='activities')
+    kind = models.CharField(max_length=10, choices=Kind.choices, default=Kind.NOTE)
+    text = models.TextField(blank=True)
+    old_status = models.CharField(max_length=12, choices=ClientStatus.choices, blank=True)
+    new_status = models.CharField(max_length=12, choices=ClientStatus.choices, blank=True)
+    author = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+
+
+# --------------------------------------------------------------------------- #
+#  API-ключи (доступ для ИИ и интеграций)
+# --------------------------------------------------------------------------- #
+class ApiKey(models.Model):
+    """Ключ доступа к API. Хранится только хэш; сам ключ показывается один раз при создании.
+
+    Ключ действует от имени user и с его ролями. read_only — только чтение (GET).
+    """
+    PREFIX = 'ihp_'
+
+    name = models.CharField('Название', max_length=100)
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='api_keys', verbose_name='От чьего имени')
+    prefix = models.CharField(max_length=16, db_index=True)        # начало ключа — чтобы узнать его в списке
+    key_hash = models.CharField(max_length=64, unique=True)       # sha256 полного ключа
+    read_only = models.BooleanField('Только чтение', default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    last_used_at = models.DateTimeField(null=True, blank=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f'{self.name} ({self.prefix}…)'
+
+    @staticmethod
+    def hash(raw: str) -> str:
+        import hashlib
+        return hashlib.sha256(raw.encode()).hexdigest()
+
+    @classmethod
+    def issue(cls, user, name, read_only=False):
+        """Создать ключ. Возвращает (объект, ключ-открытым-текстом) — второй больше нигде не хранится."""
+        import secrets
+        raw = cls.PREFIX + secrets.token_urlsafe(32)
+        obj = cls.objects.create(user=user, name=name, read_only=read_only,
+                                 prefix=raw[:12], key_hash=cls.hash(raw))
+        return obj, raw

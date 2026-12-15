@@ -42,9 +42,9 @@
         <div class="divider"><span>Клиент</span></div>
         <div class="field">
           <label for="pf-client">Имя / компания</label>
-          <input id="pf-client" v-model="form.client_name" class="input" list="pf-clients" placeholder="ТОО «Компания» или ФИО" maxlength="200" @change="fillPhone" />
+          <input id="pf-client" v-model="form.client_name" class="input" list="pf-clients" placeholder="ТОО «Компания» или ФИО" maxlength="200" @input="onClientInput" @change="fillPhone" />
           <datalist id="pf-clients">
-            <option v-for="c in knownClients" :key="c.name + c.phone" :value="c.name">{{ c.phone }}</option>
+            <option v-for="c in knownClients" :key="c.id" :value="c.name">{{ [c.phone, c.status_display].filter(Boolean).join(' · ') }}</option>
           </datalist>
         </div>
         <div class="field">
@@ -229,7 +229,7 @@ function localIso(d) {
 }
 
 const form = reactive({
-  name: '', description: '', worker: null, client_name: '', client_phone: '',
+  name: '', description: '', worker: null, client: null, client_name: '', client_phone: '',
   price: null, worker_amount: null, prepayment: null, prepayment_date: today,
   start_date: today, deadline_date: '', beta_date: '',
   has_monthly: false, monthly_amount: null, fund1_rate: null, fund2_rate: null, show_on_site: true,
@@ -269,17 +269,20 @@ const calc = computed(() => {
   return { price, f1, f2, worker, company: price - f1 - f2 - worker }
 })
 
-// клиенты из прошлых проектов — подсказки в поле «Клиент»
-const knownClients = computed(() => {
-  const seen = new Map()
-  for (const p of projects.value) {
-    if (p.client_name && !seen.has(p.client_name)) seen.set(p.client_name, { name: p.client_name, phone: p.client_phone })
-  }
-  return [...seen.values()]
-})
+// клиенты из CRM — подсказки в поле «Клиент»; выбранный клиент привязывается к проекту
+const crmClients = ref([])
+const knownClients = computed(() => crmClients.value)
+function onClientInput() {
+  // имя изменили руками — привязка к прежней карточке снимается (сервер найдёт или создаст нужную)
+  const c = crmClients.value.find(c => c.name === form.client_name)
+  form.client = c ? c.id : null
+}
 function fillPhone() {
-  const c = knownClients.value.find(c => c.name === form.client_name)
-  if (c && !form.client_phone) form.client_phone = c.phone
+  const c = crmClients.value.find(c => c.name === form.client_name)
+  if (c) {
+    form.client = c.id
+    if (c.phone) form.client_phone = c.phone
+  }
 }
 
 const deadlinePresets = [
@@ -316,7 +319,7 @@ async function save() {
   saving.value = true
   const payload = {
     name: form.name.trim(), description: form.description, worker: form.worker,
-    client_name: form.client_name.trim(), client_phone: form.client_phone.trim(),
+    client: form.client, client_name: form.client_name.trim(), client_phone: form.client_phone.trim(),
     price: form.price || 0, worker_amount: form.worker_amount || 0,
     start_date: form.start_date, deadline_date: form.deadline_date, beta_date: form.beta_date || null,
     has_monthly: form.has_monthly, monthly_amount: form.has_monthly ? form.monthly_amount : null,
@@ -360,6 +363,7 @@ function discardDraft() {
 function back() { router.push(isEdit.value ? `/projects/${route.params.id}` : '/projects') }
 
 onMounted(async () => {
+  api.get('/clients/').then(r => { crmClients.value = r.data }).catch(() => {})
   const [w, p, s, f] = await Promise.all([api.get('/users/', { params: { role: 'worker' } }), api.get('/projects/'),
     api.get('/settings/'), api.get('/finance/')])
   workers.value = w.data
@@ -370,7 +374,7 @@ onMounted(async () => {
     const pr = p.data.find(x => String(x.id) === String(route.params.id)) || (await api.get(`/projects/${route.params.id}/`)).data
     Object.assign(form, {
       name: pr.name, description: pr.description, worker: pr.worker,
-      client_name: pr.client_name, client_phone: pr.client_phone,
+      client: pr.client, client_name: pr.client_name, client_phone: pr.client_phone,
       price: Number(pr.price) || null, worker_amount: Number(pr.worker_amount) || null,
       start_date: pr.start_date, deadline_date: pr.deadline_date, beta_date: pr.beta_date || '',
       has_monthly: pr.has_monthly, monthly_amount: pr.monthly_amount ? Number(pr.monthly_amount) : null,

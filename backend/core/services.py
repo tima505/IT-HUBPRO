@@ -9,7 +9,7 @@ from django.db.models import Count as models_count, Sum
 from django.utils import timezone
 
 from .models import (
-    Bucket, Expense, ExpenseCategory, Notification, Payer, Payment, PaymentKind, PlanItem, PlanPeriod, Project, ProjectStatus,
+    Bucket, Client, ClientStatus, Expense, ExpenseCategory, Notification, Payer, Payment, PaymentKind, PlanItem, PlanPeriod, Project, ProjectStatus,
     Server, ServerRenewal, ServerStatus, SubTask, Task, TaskStatus, User, WorkerPayout, week_start,
 )
 
@@ -324,6 +324,65 @@ def notify_task_assigned(task, by_user):
     _create(task.assignee, Notification.Kind.TASK, 'Новая задача',
             f'{by_user} назначил(а) вам задачу «{task.title}».{deadline}',
             f'task:{task.id}:assigned:{task.assignee_id}')
+
+
+TASK_TRACKED = {
+    'title': 'название', 'description': 'описание', 'deadline': 'срок', 'priority': 'приоритет',
+    'status': 'статус', 'project_id': 'проект', 'assignee_id': 'исполнитель',
+}
+
+
+def task_snapshot(task) -> dict:
+    return {f: getattr(task, f) for f in TASK_TRACKED}
+
+
+def describe_task_changes(before: dict, task) -> list:
+    """Что поменялось в задаче — человеческим языком: «срок 31.12 → 05.01»."""
+    out = []
+    for f, label in TASK_TRACKED.items():
+        old, new = before.get(f), getattr(task, f)
+        if old == new or f == 'assignee_id':
+            continue
+        if f == 'deadline':
+            fmt = lambda d: f'{d:%d.%m}' if d else 'без срока'
+            out.append(f'{label} {fmt(old)} → {fmt(new)}')
+        elif f == 'status':
+            out.append(f'{label}: «{task.get_status_display()}»')
+        elif f == 'priority':
+            out.append(f'{label}: {task.get_priority_display().lower()}')
+        elif f == 'project_id':
+            out.append(f'{label}: {task.project.name if task.project_id else "без проекта"}')
+        elif f == 'description':
+            out.append('изменено описание')
+        else:
+            out.append(f'{label}: «{new}»')
+    return out
+
+
+def notify_task_changed(task, editor, changes: list, title='Задача изменена'):
+    """Уведомить «другую сторону» об изменении задачи.
+
+    Правит не исполнитель (админ, ИИ по ключу) — узнаёт исполнитель.
+    Правит исполнитель — узнаёт тот, кто поставил задачу. Себе уведомления не шлём.
+    """
+    if not changes:
+        return
+    import time
+    who = str(editor) if editor else 'Кто-то'
+    text = f'{who}: «{task.title}» — ' + ', '.join(changes) + '.'
+    stamp = time.time_ns()
+    for user in {task.assignee, task.created_by}:
+        if user is None or user.id == getattr(editor, 'id', None) or not user.is_active:
+            continue
+        _create(user, Notification.Kind.TASK, title, text, f'task:{task.id}:edit:{stamp}:{user.id}')
+
+
+def notify_task_deleted(task, editor):
+    """Задачу удалили — исполнитель узнаёт, если удалял не он."""
+    if task.assignee_id and task.assignee_id != getattr(editor, 'id', None):
+        import time
+        _create(task.assignee, Notification.Kind.TASK, 'Задача удалена',
+                f'{editor} удалил(а) задачу «{task.title}».', f'task:{task.id}:deleted:{time.time_ns()}')
 
 
 def notify_client_task(task):
@@ -695,3 +754,22 @@ def expense_report(first, last) -> dict:
 def add_months_simple(d):
     """Первое число следующего месяца."""
     return date(d.year + d.month // 12, d.month % 12 + 1, 1)
+
+
+# --------------------------------------------------------------------------- #
+#  CRM: напоминания о контакте с клиентом
+# --------------------------------------------------------------------------- #
+def generate_crm_notifications(user):
+    """Ответственному: сегодня (или уже прошла) дата следующего контакта с клиентом."""
+    today = timezone.localdate()
+    due = (Client.objects.filter(responsible=user, next_contact__lte=today)
+           .exclude(status__in=[ClientStatus.WON, ClientStatus.LOST]))
+    for c in due:
+        left = (c.next_contact - today).days
+        if left < 0:
+            title, msg = 'Просрочен контакт с клиентом', f'Связаться с «{c.name}» нужно было {c.next_contact:%d.%m.%Y}.'
+        else:
+            title, msg = 'Связаться с клиентом сегодня', f'Сегодня запланирован контакт с «{c.name}».'
+        if c.phone:
+            msg += f' Телефон: {c.phone}.'
+        _create(user, Notification.Kind.CRM, title, msg, f'crm:{c.id}:{c.next_contact}:{user.id}')

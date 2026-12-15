@@ -68,6 +68,8 @@
       </button>
       <span v-if="saved" class="muted small" style="margin-left: 12px; color: var(--success)">✓ Сохранено!</span>
     </div>
+
+    <ApiKeys class="mt-24" />
   </div>
 </template>
 
@@ -75,6 +77,7 @@
 import { ref, reactive, onMounted } from 'vue'
 import api, { money } from '../../api'
 import Icon from '../../components/Icon.vue'
+import ApiKeys from '../../components/ApiKeys.vue'
 
 const loaded = ref(false)
 const busy = ref(false)

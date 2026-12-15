@@ -7,6 +7,7 @@ from rest_framework import serializers
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 
 from .models import (
+    ApiKey, Client, ClientActivity, ClientSource, ClientStatus,
     Bucket, Expense, GlobalSettings, Notification, Payer, Payment, PaymentKind,
     Project, PlanItem, ProjectComment, ProjectStatus, ReviewStatus, Server, ServerRenewal, SubTask, Task,
     TaskPriority, TaskStatus, User, WorkerPayout, money, term_end,
@@ -496,7 +497,7 @@ class ProjectSerializer(serializers.ModelSerializer):
         model = Project
         fields = ['id', 'name', 'description', 'worker', 'worker_name', 'worker_username',
                   'reviewer', 'reviewer_name', 'review_status', 'review_status_display', 'comments',
-                  'client_name', 'client_phone',
+                  'client', 'client_name', 'client_phone',
                   'price', 'paid', 'debt', 'paid_percent',
                   'worker_amount', 'worker_paid', 'worker_debt',
                   'fund1_rate', 'fund2_rate',
@@ -521,6 +522,16 @@ class ProjectSerializer(serializers.ModelSerializer):
                 raise field_error('worker_amount',
                                   f'Рабочему уже выплачено {_tenge(inst.worker_paid)} — сумма не может быть меньше.')
         return attrs
+
+    def update(self, instance, validated_data):
+        # выбрали другого клиента из CRM или поменяли имя — карточка и проект остаются связанными
+        if 'client' in validated_data or 'client_name' in validated_data or 'client_phone' in validated_data:
+            if 'client' not in validated_data and validated_data.get('client_name', instance.client_name) != instance.client_name:
+                validated_data['client'] = None  # имя поменяли вручную — найдём или создадим карточку заново
+        project = super().update(instance, validated_data)
+        request = self.context.get('request')
+        link_project_client(project, request.user if request else None)
+        return project
 
     def get_reviewer_name(self, obj):
         return str(obj.reviewer) if obj.reviewer_id else None
@@ -659,6 +670,7 @@ class ProjectCreateSerializer(ProjectSerializer):
 
         with transaction.atomic():
             project = Project.objects.create(**validated_data)
+            link_project_client(project, user)
             if prepayment:
                 Payment.objects.create(project=project, kind=PaymentKind.PAYMENT, amount=prepayment,
                                        date=prepayment_date or timezone.localdate(),
@@ -988,3 +1000,187 @@ class PublicTaskSerializer(serializers.ModelSerializer):
         last = Task.objects.filter(status=TaskStatus.TODO).order_by('-position').first()
         validated_data['position'] = (last.position + 1) if last else 0
         return super().create(validated_data)
+
+
+# --------------------------------------------------------------------------- #
+#  CRM: клиенты
+# --------------------------------------------------------------------------- #
+def link_project_client(project, user=None):
+    """Связать проект с карточкой клиента в CRM.
+
+    Выбран клиент из CRM — имя и телефон проекта берутся из карточки.
+    Клиент указан только текстом — ищем карточку с тем же именем (и телефоном), иначе создаём
+    новую со статусом «Клиент (договор)»: раз есть проект, договор уже заключён.
+    """
+    if project.client_id:
+        c = project.client
+        changed = project.client_name != c.name or (c.phone and project.client_phone != c.phone)
+        if changed:
+            project.client_name, project.client_phone = c.name, c.phone or project.client_phone
+            project.save(update_fields=['client_name', 'client_phone'])
+        return
+    name = (project.client_name or '').strip()
+    if not name:
+        return
+    phone = (project.client_phone or '').strip()
+    client = find_client(name, phone)
+    if client is None:
+        client = Client.objects.create(name=name, phone=phone, status=ClientStatus.WON, created_by=user)
+        ClientActivity.objects.create(client=client, kind=ClientActivity.Kind.CREATED, author=user,
+                                      new_status=ClientStatus.WON, text=f'Создан по проекту «{project.name}»')
+    project.client = client
+    project.save(update_fields=['client'])
+
+
+def find_client(name, phone=''):
+    """Карточка клиента по имени (без учёта регистра, и для кириллицы тоже) и, если есть, телефону.
+
+    Сравниваем в Python: SQLite не умеет регистронезависимо сравнивать кириллицу.
+    """
+    key = name.strip().casefold()
+    same = [c for c in Client.objects.only('id', 'name', 'phone') if c.name.strip().casefold() == key]
+    return next((c for c in same if phone and c.phone == phone), None) or (same[0] if same else None)
+
+
+class ClientActivitySerializer(serializers.ModelSerializer):
+    kind_display = serializers.CharField(source='get_kind_display', read_only=True)
+    author_name = serializers.SerializerMethodField()
+    old_status_display = serializers.CharField(source='get_old_status_display', read_only=True)
+    new_status_display = serializers.CharField(source='get_new_status_display', read_only=True)
+
+    class Meta:
+        model = ClientActivity
+        fields = ['id', 'kind', 'kind_display', 'text', 'old_status', 'old_status_display',
+                  'new_status', 'new_status_display', 'author', 'author_name', 'created_at']
+        read_only_fields = ['old_status', 'new_status', 'author', 'created_at']
+
+    def get_author_name(self, obj):
+        return str(obj.author) if obj.author_id else None
+
+    def validate_kind(self, kind):
+        if kind in (ClientActivity.Kind.STATUS, ClientActivity.Kind.CREATED):
+            raise serializers.ValidationError('Эти записи создаются автоматически.')
+        return kind
+
+    def validate_text(self, text):
+        text = text.strip()
+        if not text:
+            raise serializers.ValidationError('Напишите текст записи.')
+        return text
+
+
+class ClientProjectSerializer(serializers.ModelSerializer):
+    status_display = serializers.CharField(source='get_status_display', read_only=True)
+    paid = serializers.DecimalField(max_digits=14, decimal_places=2, read_only=True)
+    debt = serializers.DecimalField(max_digits=14, decimal_places=2, read_only=True)
+
+    class Meta:
+        model = Project
+        fields = ['id', 'name', 'status', 'status_display', 'price', 'paid', 'debt', 'deadline_date']
+
+
+class ClientSerializer(serializers.ModelSerializer):
+    """Клиент в CRM. Смена статуса сама записывается в историю."""
+    status_display = serializers.CharField(source='get_status_display', read_only=True)
+    source_display = serializers.CharField(source='get_source_display', read_only=True)
+    responsible_name = serializers.SerializerMethodField()
+    projects_count = serializers.SerializerMethodField()
+    contact_state = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Client
+        fields = ['id', 'name', 'contact_person', 'phone', 'email', 'messenger', 'source', 'source_display',
+                  'status', 'status_display', 'responsible', 'responsible_name', 'budget', 'next_contact',
+                  'contact_state', 'lost_reason', 'note', 'position', 'projects_count',
+                  'created_at', 'updated_at', 'status_changed_at']
+        read_only_fields = ['position', 'created_at', 'updated_at', 'status_changed_at']
+        extra_kwargs = {'budget': {'min_value': Decimal('0')}}
+
+    def get_responsible_name(self, obj):
+        return str(obj.responsible) if obj.responsible_id else None
+
+    def get_projects_count(self, obj):
+        return len(obj.projects.all())
+
+    def get_contact_state(self, obj):
+        """Пора связаться: overdue — просрочено, today — сегодня, soon — в ближайшие 2 дня."""
+        if not obj.next_contact or obj.status in (ClientStatus.WON, ClientStatus.LOST):
+            return None
+        left = (obj.next_contact - timezone.localdate()).days
+        return 'overdue' if left < 0 else 'today' if left == 0 else 'soon' if left <= 2 else None
+
+    def validate_name(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError('Укажите имя клиента или название компании.')
+        return value
+
+    def validate(self, attrs):
+        status = attrs.get('status', self.instance.status if self.instance else ClientStatus.NEW)
+        reason = attrs.get('lost_reason', self.instance.lost_reason if self.instance else '')
+        if status == ClientStatus.LOST and not (reason or '').strip():
+            raise field_error('lost_reason', 'Укажите причину отказа.')
+        return attrs
+
+    def _author(self):
+        request = self.context.get('request')
+        return request.user if request and request.user.is_authenticated else None
+
+    def create(self, validated_data):
+        last = Client.objects.filter(status=validated_data.get('status', ClientStatus.NEW)).order_by('-position').first()
+        validated_data['position'] = (last.position + 1) if last else 0
+        validated_data['created_by'] = self._author()
+        client = super().create(validated_data)
+        ClientActivity.objects.create(client=client, kind=ClientActivity.Kind.CREATED, author=self._author(),
+                                      new_status=client.status, text='Клиент добавлен в CRM')
+        return client
+
+    def update(self, instance, validated_data):
+        old = instance.status
+        new = validated_data.get('status', old)
+        if new != old:
+            validated_data['status_changed_at'] = timezone.now()
+        client = super().update(instance, validated_data)
+        if new != old:
+            record_status_change(client, old, new, self._author())
+        return client
+
+
+def record_status_change(client, old, new, author, text=''):
+    ClientActivity.objects.create(
+        client=client, kind=ClientActivity.Kind.STATUS, author=author, old_status=old, new_status=new,
+        text=text or (client.lost_reason if new == ClientStatus.LOST else ''))
+
+
+class ClientDetailSerializer(ClientSerializer):
+    activities = ClientActivitySerializer(many=True, read_only=True)
+    projects = ClientProjectSerializer(many=True, read_only=True)
+
+    class Meta(ClientSerializer.Meta):
+        fields = ClientSerializer.Meta.fields + ['activities', 'projects']
+
+
+# --------------------------------------------------------------------------- #
+#  API-ключи
+# --------------------------------------------------------------------------- #
+class ApiKeySerializer(serializers.ModelSerializer):
+    user_name = serializers.SerializerMethodField()
+    active = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ApiKey
+        fields = ['id', 'name', 'prefix', 'read_only', 'user', 'user_name', 'active',
+                  'created_at', 'last_used_at', 'revoked_at']
+        read_only_fields = ['prefix', 'user', 'created_at', 'last_used_at', 'revoked_at']
+
+    def get_user_name(self, obj):
+        return str(obj.user)
+
+    def get_active(self, obj):
+        return obj.revoked_at is None
+
+    def validate_name(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError('Назовите ключ, например «ChatGPT».')
+        return value

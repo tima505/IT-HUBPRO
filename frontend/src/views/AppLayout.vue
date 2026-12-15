@@ -189,6 +189,7 @@ const NAV = [
   ] },
   { title: 'Управление', items: [
     { to: '/projects', label: 'Проекты', icon: 'folder', roles: ['admin'] },
+    { to: '/clients', label: 'Клиенты', icon: 'contact', roles: ['admin'] },
     { to: '/debts', label: 'Долги', icon: 'wallet', roles: ['admin'] },
     { to: '/users', label: 'Пользователи', icon: 'users', roles: ['admin'] },
     { to: '/finance', label: 'Финансы', icon: 'bank', roles: ['admin'] },
@@ -219,6 +220,7 @@ const titles = {
   '/projects': ['Управление', 'Проекты'],
   '/debts': ['Кто сколько должен', 'Долги'],
   '/users': ['Команда', 'Пользователи'],
+  '/clients': ['CRM', 'Клиенты'],
   '/expenses': ['Деньги', 'Расходы и отчёт'],
   '/history': ['Журнал', 'История'],
   '/tester': ['Кабинет тестировщика', 'Проверка проектов'],
@@ -244,7 +246,7 @@ const initials = computed(() => {
   return n.split(' ').map(s => s[0]).slice(0, 2).join('').toUpperCase()
 })
 
-const notifIcon = { server: 'server', project: 'calendar', task: 'kanban', review: 'shield', client: 'briefcase' }
+const notifIcon = { server: 'server', project: 'calendar', task: 'kanban', crm: 'contact', review: 'shield', client: 'briefcase' }
 const unread = ref(0)
 const counts = ref({ due: 0, tasks: 0, review: 0 })
 const bellOpen = ref(false)
